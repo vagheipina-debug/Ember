@@ -3,6 +3,7 @@ package com.example.game.engine
 import com.example.game.model.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 enum class StrikeJudgment(val label: String, val score: Int, val colorHex: Long) {
     PERFECT("PERFECT!", 100, 0xFFFFD166),
@@ -31,8 +32,8 @@ data class SalvageYield(
 )
 
 /**
- * Pure game logic for crafting, rhythm hammer scoring, rarity rolls,
- * +0..+10 enhancement scaling, aura tiers, and salvaging.
+ * Pure game logic for crafting, guided rhythm hammer scoring, quench rolls,
+ * rich auto weapon naming, unique modifiers, Smith Rank bonuses, and salvaging.
  */
 object ForgeEngine {
     const val SWEET_MIN = 0.62f
@@ -73,18 +74,18 @@ object ForgeEngine {
         )
     }
 
-    fun judgeRhythmStrike(ringProgress: Float): StrikeJudgment {
-        // Ring closes from 0f (far) -> 1f (exact target) -> 1.25f (late)
+    fun judgeRhythmStrike(ringProgress: Float, guidedAssist: Boolean = false): StrikeJudgment {
         val delta = abs(1f - ringProgress)
+        val perfectWindow = if (guidedAssist) 0.28f else 0.13f
+        val goodWindow = if (guidedAssist) 0.45f else 0.28f
         return when {
-            delta <= 0.13f -> StrikeJudgment.PERFECT
-            delta <= 0.28f -> StrikeJudgment.GOOD
+            delta <= perfectWindow -> StrikeJudgment.PERFECT
+            delta <= goodWindow -> StrikeJudgment.GOOD
             else -> StrikeJudgment.MISS
         }
     }
 
     fun judgeQuench(marker: Float): Float {
-        // Sweet spot centered at 0.72f
         val delta = abs(0.72f - marker)
         return when {
             delta <= 0.12f -> 15f
@@ -97,10 +98,12 @@ object ForgeEngine {
         heatLockedInSweet: Boolean,
         strikeScores: List<Int>,
         quenchBonus: Float,
+        smithRank: Int = 1,
     ): Int {
         val avgStrike = if (strikeScores.isEmpty()) 50f else strikeScores.average().toFloat()
         val heatBonus = if (heatLockedInSweet) 12f else 2f
-        return ((avgStrike * 0.78f) + heatBonus + quenchBonus).roundToInt().coerceIn(15, 100)
+        val rankFloor = (smithRank - 1).coerceAtLeast(0) * 2f
+        return ((avgStrike * 0.78f) + heatBonus + quenchBonus + rankFloor).roundToInt().coerceIn(15, 100)
     }
 
     fun rollRarity(quality: Int, oreTier: OreTier): Rarity {
@@ -132,37 +135,89 @@ object ForgeEngine {
         else -> "Tempered Steel"
     }
 
+    /** Generates vivid RPG names combining Ore + Element + Quality/Rarity. */
+    fun generateWeaponName(
+        blueprint: WeaponBlueprint,
+        oreTier: OreTier,
+        element: ElementType,
+        rarity: Rarity,
+        quality: Int,
+    ): String {
+        val bpName = blueprint.displayName
+        val oreShort = oreTier.displayName.removeSuffix(" Ore").removeSuffix(" Core")
+        val suffix = when (element) {
+            ElementType.BURN -> "of the Caldera"
+            ElementType.FREEZE -> "of the Glacier"
+            ElementType.SHOCK -> "of the Storm"
+            ElementType.VENOM -> "of the Mire"
+            ElementType.BLEED -> "of the Fang"
+            ElementType.NONE -> if (quality >= 90) "of Mastery" else ""
+        }
+        val prefix = when (rarity) {
+            Rarity.MYTHIC -> "Mythic"
+            Rarity.LEGENDARY -> "Sunforged"
+            Rarity.EPIC -> if (element != ElementType.NONE) when (element) {
+                ElementType.BURN -> "Cinder"
+                ElementType.FREEZE -> "Frostbite"
+                ElementType.SHOCK -> "Voltstrike"
+                ElementType.VENOM -> "Viperfang"
+                ElementType.BLEED -> "Crimson"
+                ElementType.NONE -> oreShort
+            } else oreShort
+            Rarity.RARE -> oreShort
+            Rarity.COMMON -> oreShort
+        }
+        return if (rarity >= Rarity.EPIC && suffix.isNotEmpty()) {
+            "$prefix $oreShort $bpName"
+        } else if (suffix.isNotEmpty()) {
+            "$oreShort $bpName $suffix"
+        } else {
+            "$prefix $bpName"
+        }
+    }
+
+    fun rollModifier(quality: Int, rarity: Rarity, smithRank: Int, forceRoll: Boolean = false): WeaponModifier {
+        val pool = listOf(
+            WeaponModifier.VAMPIRIC,
+            WeaponModifier.SUNDER,
+            WeaponModifier.CATALYST,
+            WeaponModifier.LINGERING,
+        )
+        if (forceRoll || rarity >= Rarity.EPIC || quality >= 85) {
+            return pool[Random.nextInt(pool.size)]
+        }
+        val chance = (0.20f + (quality - 55).coerceAtLeast(0) * 0.01f + smithRank * 0.02f).coerceAtMost(0.75f)
+        return if (rarity >= Rarity.RARE && Random.nextFloat() < chance) {
+            pool[Random.nextInt(pool.size)]
+        } else {
+            WeaponModifier.NONE
+        }
+    }
+
     fun forgeWeapon(
         blueprint: WeaponBlueprint,
         oreTier: OreTier,
         coreElement: ElementType,
         quality: Int,
+        smithRank: Int = 1,
         rollSeed: Int = 0,
+        guidedFirstForge: Boolean = false,
     ): WeaponData {
+        val effectiveElement = if (guidedFirstForge && coreElement == ElementType.NONE) ElementType.BURN else coreElement
         val rarity = rollRarity(quality, oreTier)
-        val qualityFactor = 0.85f + (quality / 100f) * 0.38f
+        val qualityFactor = 0.85f + (quality / 100f) * 0.40f
         val baseAttack = (oreTier.baseAtk * blueprint.baseAtkMult * rarity.statMult * qualityFactor)
             .roundToInt()
             .coerceAtLeast(12)
-        val critChance = (blueprint.critBonus + rarity.ordinal * 0.03f + quality * 0.0008f)
-            .coerceIn(0.05f, 0.55f)
-        val statusBase = if (coreElement == ElementType.NONE) 0 else (34 + oreTier.tier * 8 + rarity.ordinal * 6)
-
-        val prefix = when (coreElement) {
-            ElementType.BURN -> "Ember"
-            ElementType.FREEZE -> "Glacier"
-            ElementType.SHOCK -> "Tempest"
-            ElementType.VENOM -> "Viper"
-            ElementType.BLEED -> "Crimson"
-            ElementType.NONE -> when (rarity) {
-                Rarity.MYTHIC -> "Radiant"
-                Rarity.LEGENDARY -> "Sunforged"
-                Rarity.EPIC -> "Masterwork"
-                Rarity.RARE -> "Tempered"
-                Rarity.COMMON -> oreTier.displayName.substringBefore(' ')
-            }
+        val critChance = (blueprint.critBonus + rarity.ordinal * 0.03f + quality * 0.0012f)
+            .coerceIn(0.05f, 0.58f)
+        val statusBase = if (effectiveElement == ElementType.NONE) {
+            0
+        } else {
+            (36 + oreTier.tier * 8 + rarity.ordinal * 6 + (quality / 5))
         }
-        val name = "$prefix ${blueprint.displayName}"
+        val modifier = rollModifier(quality, rarity, smithRank, forceRoll = guidedFirstForge)
+        val name = generateWeaponName(blueprint, oreTier, effectiveElement, rarity, quality)
 
         return WeaponData(
             name = name,
@@ -173,10 +228,12 @@ object ForgeEngine {
             baseAttack = baseAttack,
             critChance = critChance,
             enhanceLevel = 0,
-            primaryStatus = coreElement,
+            primaryStatus = effectiveElement,
             primaryStatusPower = statusBase,
-            secondaryStatus = ElementType.NONE,
-            secondaryStatusPower = 0,
+            // Guided first forge grants Frost in Slot 2 so the player sees Meltburst immediately!
+            secondaryStatus = if (guidedFirstForge) ElementType.FREEZE else ElementType.NONE,
+            secondaryStatusPower = if (guidedFirstForge) 52 else 0,
+            modifier = modifier,
             isEquipped = true,
             createdAt = System.currentTimeMillis() + rollSeed,
         )

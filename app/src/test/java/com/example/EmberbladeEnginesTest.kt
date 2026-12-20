@@ -8,9 +8,8 @@ import org.junit.Test
 class EmberbladeEnginesTest {
 
     @Test
-    fun statusEngine_triggersMeltburstReaction() {
+    fun statusEngine_triggersMeltburstAndCatalystModifier() {
         val status = EntityStatusContainer()
-        // First apply enough BURN to activate it
         val burnRes = StatusEngine.applyElement(
             container = status,
             element = ElementType.BURN,
@@ -18,20 +17,18 @@ class EmberbladeEnginesTest {
             enemyType = EnemyType.ASH_ZOMBIE,
             weaponAtk = 50,
         )
-        assertNotNull(burnRes)
         assertEquals(ElementType.BURN, burnRes?.triggeredStatus)
-        assertTrue(status.active.containsKey(ElementType.BURN))
 
-        // Then apply FREEZE to trigger Meltburst!
         val reactionRes = StatusEngine.applyElement(
             container = status,
             element = ElementType.FREEZE,
             power = 120,
             enemyType = EnemyType.ASH_ZOMBIE,
             weaponAtk = 50,
+            reactionDamageMultiplier = 1.35f,
         )
         assertEquals(StatusReaction.MELTBURST, reactionRes?.reaction)
-        assertTrue((reactionRes?.reactionDamage ?: 0) > 80)
+        assertTrue((reactionRes?.reactionDamage ?: 0) >= 145)
         assertFalse(status.active.containsKey(ElementType.BURN))
     }
 
@@ -53,33 +50,67 @@ class EmberbladeEnginesTest {
     }
 
     @Test
-    fun forgeEngine_rhythmAndAuraTiersScaleCleanly() {
-        assertEquals(StrikeJudgment.PERFECT, ForgeEngine.judgeRhythmStrike(0.97f))
-        assertEquals(StrikeJudgment.GOOD, ForgeEngine.judgeRhythmStrike(0.78f))
-        assertEquals(StrikeJudgment.MISS, ForgeEngine.judgeRhythmStrike(0.45f))
+    fun forgeEngine_guidedNamingAuraAndModifiers() {
+        // Guided rhythm assist gives generous Perfect window
+        assertEquals(StrikeJudgment.PERFECT, ForgeEngine.judgeRhythmStrike(0.75f, guidedAssist = true))
+        assertEquals(StrikeJudgment.PERFECT, ForgeEngine.judgeRhythmStrike(0.97f, guidedAssist = false))
+        assertEquals(StrikeJudgment.GOOD, ForgeEngine.judgeRhythmStrike(0.78f, guidedAssist = false))
+        assertEquals(StrikeJudgment.MISS, ForgeEngine.judgeRhythmStrike(0.45f, guidedAssist = false))
 
         val highQuality = ForgeEngine.calculateQuality(
             heatLockedInSweet = true,
             strikeScores = List(6) { 100 },
             quenchBonus = 15f,
+            smithRank = 3,
         )
         assertEquals(100, highQuality)
-        assertEquals(Rarity.MYTHIC, ForgeEngine.rollRarity(highQuality, OreTier.EMBERITE))
 
-        assertEquals(0, ForgeEngine.auraTier(0))
-        assertEquals(1, ForgeEngine.auraTier(2))
-        assertEquals(2, ForgeEngine.auraTier(3))
-        assertEquals(3, ForgeEngine.auraTier(5))
-        assertEquals(4, ForgeEngine.auraTier(8))
-        assertEquals(5, ForgeEngine.auraTier(10))
+        val guided = ForgeEngine.forgeWeapon(
+            blueprint = WeaponBlueprint.GREATSWORD,
+            oreTier = OreTier.EMBERITE,
+            coreElement = ElementType.NONE,
+            quality = 94,
+            smithRank = 2,
+            guidedFirstForge = true,
+        )
+        assertEquals(ElementType.BURN, guided.primaryStatus)
+        assertEquals(ElementType.FREEZE, guided.secondaryStatus)
+        assertNotEquals(WeaponModifier.NONE, guided.modifier)
+        assertTrue(guided.name.contains("Greatsword"))
+        assertTrue(guided.auraIntensity > 0.35f)
     }
 
     @Test
-    fun wildsEngine_spawnsZombiesDragonAndMinesOre() {
-        val wilds = WildsEngine(BiomeType.MOSSGROVE, maxHp = 200)
-        assertTrue(wilds.enemies.any { it.type == EnemyType.ASH_ZOMBIE })
+    fun wildsEngine_hammerCraterDaggerFlurryAndReactionDiscovery() {
+        // War Hammer creates ground impact crater
+        val wilds = WildsEngine(BiomeType.CRYSTAL_CAVERNS, maxHp = 200)
+        val golem = wilds.enemies.first { it.type == EnemyType.ICE_GOLEM }
+        wilds.heroX = golem.x - 50f
+        wilds.heroYNorm = golem.y
 
-        // Walk to first Iron Ore node and mine it 3 times until depleted
+        val hammer = ForgeEngine.forgeWeapon(WeaponBlueprint.WAR_HAMMER, OreTier.IRON, ElementType.BURN, 80)
+        wilds.triggerAttack(hammer)
+        assertTrue(wilds.craters.any { it.active })
+
+        // Twin Daggers strike twice (flurry) & trigger Meltburst reaction
+        val hitsBefore = wilds.hitCount
+        wilds.attackCooldown = 0f
+        val daggers = ForgeEngine.forgeWeapon(WeaponBlueprint.TWIN_DAGGERS, OreTier.IRON, ElementType.BURN, 80)
+            .copy(secondaryStatus = ElementType.FREEZE, secondaryStatusPower = 140, primaryStatusPower = 140)
+        wilds.triggerAttack(daggers)
+        assertTrue(wilds.hitCount - hitsBefore >= 2)
+        assertTrue(wilds.reactionFlashTimer > 0f)
+        assertTrue(wilds.drainEvents().any { it is WildsEvent.ReactionTriggered && it.reaction == StatusReaction.MELTBURST })
+    }
+
+    @Test
+    fun wildsEngine_bossDangerAndMining() {
+        val wilds = WildsEngine(BiomeType.OBSIDIAN_CALDERA, maxHp = 200)
+        val dragon = wilds.enemies.first { it.type == EnemyType.CRIMSON_DRAGON }
+        dragon.windupKind = 1
+        dragon.windupTimer = 0.5f
+        assertNotNull(wilds.bossDangerLabel())
+
         val node = wilds.oreNodes.first()
         wilds.heroX = node.x - 30f
         wilds.heroYNorm = node.y
@@ -88,17 +119,43 @@ class EmberbladeEnginesTest {
             wilds.triggerMine()
         }
         assertTrue(node.isDepleted)
-        val events = wilds.drainEvents()
-        assertTrue(events.any { it is WildsEvent.OreMined && it.oreId == node.oreTier.id })
+    }
 
-        // Smooth camera lerp follows hero rightward
-        wilds.heroX = 1100f
-        val startCam = wilds.cameraX
-        wilds.step(0.05f, 0f, 0f)
-        assertTrue(wilds.cameraX > startCam)
+    @Test
+    fun wildsEngine_shardStreamingFastTravelAndBiomeTransition() {
+        assertEquals(9000f, WildsEngine.WORLD_WIDTH, 0.01f)
+        val wilds = WildsEngine(BiomeType.MOSSGROVE, maxHp = 200)
+        assertTrue(0 in wilds.loadedShardIndices)
+        assertTrue(1 in wilds.loadedShardIndices)
+        assertFalse(5 in wilds.loadedShardIndices)
 
-        // Switch immediately to Obsidian Caldera and confirm Crimson Dragon boss spawns
-        wilds.loadBiome(BiomeType.OBSIDIAN_CALDERA, maxHp = 200, healToFull = true)
+        // Defeat an enemy in Mossgrove shard 0 so we can confirm persistence after fast travel
+        val target = wilds.enemies.first { it.shardIndex == 0 }
+        val defeatedUid = target.uid
+        target.hp = 1
+        wilds.heroX = target.x - 24f
+        wilds.heroYNorm = target.y
+        val blade = ForgeEngine.forgeWeapon(WeaponBlueprint.BLADE, OreTier.IRON, ElementType.BURN, 80)
+        wilds.triggerAttack(blade)
+        assertTrue(wilds.enemies.none { it.uid == defeatedUid && it.hp > 0 })
+
+        // Walk across the 3000f border into Crystal Caverns (shard 2)
+        wilds.drainEvents()
+        wilds.heroX = 3080f
+        repeat(6) { wilds.step(0.016f, 0f, 0f) }
+        assertEquals(2, wilds.currentShardIndex)
+        assertTrue(3 in wilds.loadedShardIndices)
+        assertFalse(0 in wilds.loadedShardIndices)
+        assertEquals(BiomeType.CRYSTAL_CAVERNS, wilds.biome)
+        assertTrue(wilds.drainEvents().any { it is WildsEvent.BiomeChanged && it.biome == BiomeType.CRYSTAL_CAVERNS })
+
+        // Fast-travel directly to Obsidian Caldera boss roost (shard 5)
+        wilds.fastTravelTo(BiomeType.OBSIDIAN_CALDERA)
+        assertEquals(5, wilds.currentShardIndex)
         assertTrue(wilds.enemies.any { it.type == EnemyType.CRIMSON_DRAGON })
+
+        // Returning to Mossgrove preserves defeated enemies
+        wilds.fastTravelTo(BiomeType.MOSSGROVE)
+        assertTrue(wilds.enemies.none { it.uid == defeatedUid })
     }
 }

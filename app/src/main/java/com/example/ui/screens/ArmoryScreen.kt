@@ -21,22 +21,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.game.engine.ForgeEngine
+import com.example.game.engine.PooledParticle
 import com.example.game.model.*
 import com.example.ui.components.CelButton
 import com.example.ui.render.drawStyledWeapon
 import com.example.ui.theme.*
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
 @Composable
 fun ArmoryScreen(
     weapons: List<WeaponData>,
     materials: Map<String, Int>,
     gold: Int,
+    lastForgedWeaponId: Long,
+    salvageBurstTick: Int,
     onEquip: (WeaponData) -> Unit,
     onEnhance: (WeaponData) -> Unit,
     onInfuse: (WeaponData, ElementType, Boolean) -> Unit,
@@ -46,7 +54,28 @@ fun ArmoryScreen(
     var selectedId by remember { mutableStateOf<Long?>(null) }
     var infuseSecondary by remember { mutableStateOf(false) }
     val scratchPath = remember { Path() }
+    val shatterParticles = remember { Array(32) { PooledParticle() } }
     var timeSec by remember { mutableFloatStateOf(0f) }
+
+    // Trigger shatter material particles when Salvage is pressed!
+    LaunchedEffect(salvageBurstTick) {
+        if (salvageBurstTick == 0) return@LaunchedEffect
+        for (i in shatterParticles.indices) {
+            val p = shatterParticles[i]
+            val angle = Random.nextFloat() * 2f * PI.toFloat()
+            val spd = 85f + Random.nextFloat() * 195f
+            p.active = true
+            p.x = 0.45f
+            p.y = 0.52f
+            p.vx = cos(angle) * spd
+            p.vy = sin(angle) * spd - 65f
+            p.size = 5f + Random.nextFloat() * 7f
+            p.maxLife = 0.52f
+            p.life = p.maxLife
+            p.colorArgb = if (i % 3 == 0) 0xFFFFD166.toInt() else if (i % 3 == 1) 0xFFFF5252.toInt() else 0xFFAAB4C4.toInt()
+            p.gravity = 290f
+        }
+    }
 
     LaunchedEffect(Unit) {
         var last = 0L
@@ -55,11 +84,21 @@ fun ArmoryScreen(
                 val dt = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 last = now
                 timeSec += dt
+                for (p in shatterParticles) {
+                    if (!p.active) continue
+                    p.life -= dt
+                    if (p.life <= 0f) { p.active = false; continue }
+                    p.x += (p.vx * dt) / 360f
+                    p.y += (p.vy * dt) / 110f
+                    p.vy += p.gravity * dt
+                }
             }
         }
     }
 
-    val selectedWeapon = weapons.firstOrNull { it.id == selectedId } ?: weapons.firstOrNull()
+    val selectedWeapon = weapons.firstOrNull { it.id == selectedId }
+        ?: weapons.firstOrNull { it.id == lastForgedWeaponId }
+        ?: weapons.firstOrNull()
 
     Row(
         modifier = Modifier
@@ -68,7 +107,7 @@ fun ArmoryScreen(
             .padding(top = 56.dp, start = 14.dp, end = 14.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Left: Weapon inventory list
+        // Left: Weapon inventory list with NEW last-forged highlight
         Column(
             modifier = Modifier
                 .weight(0.45f)
@@ -89,33 +128,40 @@ fun ArmoryScreen(
             ) {
                 items(weapons, key = { it.id }) { weapon ->
                     val isSel = selectedWeapon?.id == weapon.id
+                    val isLastForged = weapon.id == lastForgedWeaponId && lastForgedWeaponId > 0L
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("weapon_item_${weapon.id}")
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isSel) PanelSurfaceElevated else InkBlack.copy(alpha = 0.35f))
-                            .border(2.dp, if (isSel) weapon.rarity.color else InkBlack, RoundedCornerShape(12.dp))
+                            .border(
+                                width = if (isSel || isLastForged) 2.5.dp else 2.dp,
+                                color = if (isSel) weapon.rarity.color else if (isLastForged) EmberGold else InkBlack,
+                                shape = RoundedCornerShape(12.dp),
+                            )
                             .clickable { selectedId = weapon.id }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = "${weapon.name} +${weapon.enhanceLevel}",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = WarmCream,
                                 )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (weapon.isEquipped) {
-                                    Box(
-                                        modifier = Modifier
-                                            .background(EmeraldVitality, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text("EQUIPPED", style = MaterialTheme.typography.labelSmall, color = InkBlack)
-                                    }
+                                    TagChip("EQUIPPED", EmeraldVitality)
+                                }
+                                if (isLastForged) {
+                                    TagChip("NEW", EmberGold)
+                                }
+                                if (weapon.modifier != WeaponModifier.NONE) {
+                                    TagChip(weapon.modifier.shortBadge, weapon.modifier.color)
                                 }
                             }
                             Text(
@@ -134,7 +180,7 @@ fun ArmoryScreen(
             }
         }
 
-        // Right: Selected Weapon Aura Preview + Enhance + Status Infusion + Salvage
+        // Right: Selected Weapon Aura Preview + Enhance + Status Infusion + Salvage Break Animation
         if (selectedWeapon != null) {
             val enhCost = ForgeEngine.enhanceCost(selectedWeapon)
             val enhOreHave = materials[enhCost.oreId] ?: 0
@@ -158,16 +204,21 @@ fun ArmoryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${selectedWeapon.name} +${selectedWeapon.enhanceLevel}",
                             style = MaterialTheme.typography.titleLarge,
                             color = WarmCream,
                         )
                         Text(
-                            text = "${selectedWeapon.rarity.displayName} ${selectedWeapon.blueprint.displayName} • Aura: ${ForgeEngine.auraTierLabel(selectedWeapon.enhanceLevel)}",
+                            text = "${selectedWeapon.rarity.displayName} • ${selectedWeapon.blueprint.combatStyle}",
                             style = MaterialTheme.typography.bodySmall,
                             color = selectedWeapon.auraColor,
+                        )
+                        Text(
+                            text = selectedWeapon.rarity.lore,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftStone,
                         )
                     }
                     if (!selectedWeapon.isEquipped) {
@@ -180,7 +231,7 @@ fun ArmoryScreen(
                     }
                 }
 
-                // Live animated weapon aura preview pedestal
+                // Live animated weapon aura preview pedestal + salvage break shards!
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -192,13 +243,37 @@ fun ArmoryScreen(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawStyledWeapon(
                             weapon = selectedWeapon,
-                            origin = Offset(size.width * 0.34f, size.height * 0.56f),
+                            origin = Offset(size.width * 0.32f, size.height * 0.56f),
                             scale = 1.65f,
                             rotationDeg = -10f,
                             timeSec = timeSec,
                             scratchPath = scratchPath,
                             drawAura = true,
                         )
+                        for (p in shatterParticles) {
+                            if (!p.active) continue
+                            val alpha = (p.life / p.maxLife).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = Color(p.colorArgb).copy(alpha = alpha),
+                                radius = p.size * (0.4f + alpha * 0.6f),
+                                center = Offset(p.x * size.width, p.y * size.height),
+                            )
+                        }
+                    }
+                    if (selectedWeapon.modifier != WeaponModifier.NONE) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                                .background(selectedWeapon.modifier.color, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "${selectedWeapon.modifier.displayName}: ${selectedWeapon.modifier.summary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkBlack,
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -248,7 +323,7 @@ fun ArmoryScreen(
                     )
                 }
 
-                // Elemental Status Engine Infusion (Slot 1 & Slot 2 for Reactions!)
+                // Elemental Status Engine Infusion
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(InkBlack))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -280,7 +355,7 @@ fun ArmoryScreen(
                     }
                 }
 
-                // Salvage unwanted weapon into Gold & Ores
+                // Salvage unwanted weapon with shatter animation
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(InkBlack))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -300,7 +375,10 @@ fun ArmoryScreen(
                         accent = ForgeRed,
                         enabled = !selectedWeapon.isEquipped && weapons.size > 1,
                         testTag = "salvage_weapon_button",
-                        onClick = { onSalvage(selectedWeapon) },
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSalvage(selectedWeapon)
+                        },
                     )
                 }
             }
@@ -309,7 +387,18 @@ fun ArmoryScreen(
 }
 
 @Composable
-private fun StatBadge(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
+private fun TagChip(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .background(color, RoundedCornerShape(5.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = InkBlack)
+    }
+}
+
+@Composable
+private fun StatBadge(label: String, value: String, color: Color) {
     Row(
         modifier = Modifier
             .background(PanelSurfaceGlass, RoundedCornerShape(8.dp))

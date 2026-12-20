@@ -72,8 +72,11 @@ private fun EmberbladeApp(viewModel: GameViewModel) {
     val materials by viewModel.materials.collectAsStateWithLifecycle()
     val progress by viewModel.progress.collectAsStateWithLifecycle()
     val bestiary by viewModel.bestiary.collectAsStateWithLifecycle()
+    val discoveredReactions by viewModel.discoveredReactions.collectAsStateWithLifecycle()
+    val salvageBurstTick by viewModel.salvageBurstTick.collectAsStateWithLifecycle()
     val forgeState by viewModel.forgeState.collectAsStateWithLifecycle()
     val wildsFrameTick by viewModel.wildsFrameTick.collectAsStateWithLifecycle()
+    val pixelArtMode by viewModel.pixelArtMode.collectAsStateWithLifecycle()
     val banner by viewModel.feedbackBanner.collectAsStateWithLifecycle()
 
     if (showTitle) {
@@ -98,7 +101,7 @@ private fun EmberbladeApp(viewModel: GameViewModel) {
                 forgeState = forgeState,
                 equippedWeapon = equippedWeapon,
                 materials = materials,
-                gold = progress.gold,
+                progress = progress,
                 onSelectBlueprint = viewModel::selectForgeBlueprint,
                 onSelectOre = viewModel::selectForgeOre,
                 onSelectCore = viewModel::selectForgeCore,
@@ -117,8 +120,10 @@ private fun EmberbladeApp(viewModel: GameViewModel) {
                 engine = viewModel.wildsEngine,
                 activeBiome = activeBiome,
                 equippedWeapon = equippedWeapon,
+                pixelArtMode = pixelArtMode,
                 frameTick = wildsFrameTick,
                 onSelectBiome = viewModel::selectBiome,
+                onTogglePixelMode = viewModel::togglePixelArtMode,
                 onMoveChanged = { mx, my ->
                     viewModel.moveX = mx
                     viewModel.moveY = my
@@ -135,6 +140,8 @@ private fun EmberbladeApp(viewModel: GameViewModel) {
                 weapons = weapons,
                 materials = materials,
                 gold = progress.gold,
+                lastForgedWeaponId = progress.lastForgedWeaponId,
+                salvageBurstTick = salvageBurstTick,
                 onEquip = viewModel::equipWeapon,
                 onEnhance = viewModel::enhanceWeapon,
                 onInfuse = viewModel::infuseElement,
@@ -144,6 +151,7 @@ private fun EmberbladeApp(viewModel: GameViewModel) {
             GameTab.CODEX -> CodexScreen(
                 materials = materials,
                 bestiary = bestiary,
+                discoveredReactions = discoveredReactions,
                 progress = progress,
             )
         }

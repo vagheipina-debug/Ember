@@ -35,7 +35,7 @@ fun ForgeScreen(
     forgeState: ForgeUiState,
     equippedWeapon: WeaponData,
     materials: Map<String, Int>,
-    gold: Int,
+    progress: PlayerProgressData,
     onSelectBlueprint: (WeaponBlueprint) -> Unit,
     onSelectOre: (OreTier) -> Unit,
     onSelectCore: (ElementType) -> Unit,
@@ -50,8 +50,8 @@ fun ForgeScreen(
     onStepForge: (Float) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val gold = progress.gold
 
-    // 60fps forge mini-game tick loop
     LaunchedEffect(Unit) {
         var last = 0L
         while (true) {
@@ -63,21 +63,14 @@ fun ForgeScreen(
         }
     }
 
-    val previewWeapon = remember(
-        equippedWeapon,
-        forgeState.selectedBlueprint,
-        forgeState.selectedOre,
-        forgeState.selectedCore,
-    ) {
-        equippedWeapon
-    }
-    val cost = ForgeEngine.forgeCost(forgeState.selectedBlueprint, forgeState.selectedOre, forgeState.selectedCore)
+    val previewWeapon = remember(equippedWeapon) { equippedWeapon }
+    val coreForCost = if (!progress.guidedForgeDone && forgeState.selectedCore == ElementType.NONE) ElementType.BURN else forgeState.selectedCore
+    val cost = ForgeEngine.forgeCost(forgeState.selectedBlueprint, forgeState.selectedOre, coreForCost)
     val oreQty = materials[cost.oreId] ?: 0
     val coreQty = cost.coreId?.let { materials[it] ?: 0 } ?: 99
     val canForge = oreQty >= cost.oreQty && coreQty >= 1 && gold >= cost.gold
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Full-bleed 2.5D animated Forge Canvas
         ForgeStageCanvas(
             state = forgeState,
             previewWeapon = previewWeapon,
@@ -89,7 +82,6 @@ fun ForgeScreen(
             },
         )
 
-        // Landscape left & right compact translucent panels leaving the central anvil wide open!
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -97,23 +89,42 @@ fun ForgeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left Panel: Blueprint / Ore / Elemental Core selection (during SELECT)
             if (forgeState.phase == ForgePhase.SELECT) {
                 Column(
                     modifier = Modifier
-                        .width(226.dp)
+                        .width(234.dp)
                         .fillMaxHeight()
                         .background(PanelSurfaceGlass, RoundedCornerShape(18.dp))
                         .border(2.5.dp, InkBlack, RoundedCornerShape(18.dp))
                         .padding(10.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Text(
-                        text = "BLUEPRINT",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = EmberGold,
-                    )
+                    // Smith Rank Mastery bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("SMITH RANK ${progress.smithRank}", style = MaterialTheme.typography.titleSmall, color = EmberGold)
+                        Text("${progress.smithXpInRank}/100 XP", style = MaterialTheme.typography.labelSmall, color = SoftStone)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(InkBlack),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth((progress.smithXpInRank / 100f).coerceIn(0f, 1f))
+                                .background(EmberGold),
+                        )
+                    }
+
+                    Text("BLUEPRINT", style = MaterialTheme.typography.titleSmall, color = EmberGold)
                     FlowChipRow(
                         items = WeaponBlueprint.entries,
                         selected = forgeState.selectedBlueprint,
@@ -121,12 +132,13 @@ fun ForgeScreen(
                         accent = { MoltenOrange },
                         onSelect = onSelectBlueprint,
                     )
-
                     Text(
-                        text = "ORE TIER",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = EmberGold,
+                        text = forgeState.selectedBlueprint.combatStyle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AdventureCerulean,
                     )
+
+                    Text("ORE TIER", style = MaterialTheme.typography.titleSmall, color = EmberGold)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         OreTier.entries.forEach { ore ->
                             val have = materials[ore.id] ?: 0
@@ -134,12 +146,12 @@ fun ForgeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 34.dp)
+                                    .heightIn(min = 32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) PanelSurfaceElevated else InkBlack.copy(alpha = 0.35f))
                                     .border(2.dp, if (sel) ore.tint else InkBlack, RoundedCornerShape(10.dp))
                                     .clickable { onSelectOre(ore) }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -152,11 +164,7 @@ fun ForgeScreen(
                         }
                     }
 
-                    Text(
-                        text = "ELEMENT CORE",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = EmberGold,
-                    )
+                    Text("ELEMENT CORE", style = MaterialTheme.typography.titleSmall, color = EmberGold)
                     FlowChipRow(
                         items = ElementType.entries,
                         selected = forgeState.selectedCore,
@@ -171,10 +179,26 @@ fun ForgeScreen(
                 Spacer(modifier = Modifier.width(12.dp))
             }
 
-            // Center floating judgment label during HAMMER phase
+            // Center stage coach marks, rhythm judgment, or forged weapon reveal card
             Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                if (forgeState.phase == ForgePhase.HAMMER) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 6.dp)) {
+                if (forgeState.phase == ForgePhase.SELECT && !progress.guidedForgeDone) {
+                    CoachMarkPill(
+                        text = "FIRST FORGE TIP: Tap BEGIN FORGING to craft a dual-element weapon!",
+                        color = EmberGold,
+                    )
+                } else if (forgeState.phase == ForgePhase.HEAT) {
+                    CoachMarkPill(
+                        text = if (forgeState.isGuidedRun) "GUIDE: Pump into the green sweet zone, then press TO ANVIL!" else "Keep heat in the green sweet spot for bonus quality!",
+                        color = EmeraldVitality,
+                    )
+                } else if (forgeState.phase == ForgePhase.HAMMER) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (forgeState.isGuidedRun) {
+                            CoachMarkPill(
+                                text = "GUIDE: Tap anvil as the ring shrinks onto gold!",
+                                color = EmberGold,
+                            )
+                        }
                         Text(
                             text = "STRIKE ${forgeState.strikesDone}/${ForgeEngine.TOTAL_STRIKES}",
                             style = MaterialTheme.typography.titleLarge,
@@ -188,6 +212,11 @@ fun ForgeScreen(
                             )
                         }
                     }
+                } else if (forgeState.phase == ForgePhase.QUENCH) {
+                    CoachMarkPill(
+                        text = if (forgeState.isGuidedRun) "GUIDE: Plunge now to lock in your dual-element blade!" else "Hit the green band for +15% Quench Quality!",
+                        color = AdventureCerulean,
+                    )
                 } else if (forgeState.phase == ForgePhase.REVEAL && forgeState.revealWeapon != null) {
                     val rw = forgeState.revealWeapon
                     Column(
@@ -199,32 +228,33 @@ fun ForgeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${rw.rarity.displayName.uppercase()} FORGED!", style = MaterialTheme.typography.titleSmall, color = rw.rarity.color)
+                            if (rw.modifier != WeaponModifier.NONE) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(rw.modifier.color, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(rw.modifier.shortBadge, style = MaterialTheme.typography.labelSmall, color = InkBlack)
+                                }
+                            }
+                        }
+                        Text(rw.name, style = MaterialTheme.typography.titleLarge, color = WarmCream)
                         Text(
-                            text = "${rw.rarity.displayName.uppercase()} FORGED!",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = rw.rarity.color,
-                        )
-                        Text(
-                            text = rw.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = WarmCream,
-                        )
-                        Text(
-                            text = "ATK ${rw.effectiveAttack} • Quality ${rw.forgeQuality}% • ${rw.primaryStatus.displayName}",
+                            text = "ATK ${rw.effectiveAttack} • Qual ${rw.forgeQuality}% • ${rw.primaryStatus.shortName}/${rw.secondaryStatus.shortName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = SoftStone,
                         )
+                        if (rw.modifier != WeaponModifier.NONE) {
+                            Text(rw.modifier.summary, style = MaterialTheme.typography.labelSmall, color = rw.modifier.color)
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CelButton("FORGE AGAIN", EmberGold, testTag = "forge_again_button", onClick = onFinishReveal)
                             CelButton(
-                                text = "FORGE AGAIN",
-                                accent = EmberGold,
-                                testTag = "forge_again_button",
-                                onClick = onFinishReveal,
-                            )
-                            CelButton(
-                                text = "TEST IN WILDS",
-                                accent = EmeraldVitality,
+                                "TEST IN WILDS",
+                                EmeraldVitality,
                                 testTag = "test_wilds_button",
                                 onClick = {
                                     onFinishReveal()
@@ -236,7 +266,7 @@ fun ForgeScreen(
                 }
             }
 
-            // Right Panel: Action controls for current Forge phase + Quick Enhance Equipped Weapon
+            // Right Panel
             Column(
                 modifier = Modifier
                     .width(214.dp)
@@ -289,8 +319,8 @@ fun ForgeScreen(
                             color = if (canForge) EmberGold else ForgeRed,
                         )
                         CelButton(
-                            text = "BEGIN FORGING",
-                            accent = MoltenOrange,
+                            text = if (!progress.guidedForgeDone) "GUIDED FORGE ★" else "BEGIN FORGING",
+                            accent = if (!progress.guidedForgeDone) EmberGold else MoltenOrange,
                             enabled = canForge,
                             testTag = "begin_forge_button",
                             onClick = onStartForge,
@@ -301,7 +331,6 @@ fun ForgeScreen(
                     ForgePhase.HEAT -> {
                         Icon(Icons.Filled.Whatshot, "Heat", tint = MoltenOrange, modifier = Modifier.size(28.dp))
                         Text("STEP 1: HEAT", style = MaterialTheme.typography.titleMedium, color = EmberGold)
-                        // Vertical heat gauge with green sweet zone
                         val inSweet = forgeState.heatLevel in ForgeEngine.SWEET_MIN..ForgeEngine.SWEET_MAX
                         Box(
                             modifier = Modifier
@@ -311,7 +340,6 @@ fun ForgeScreen(
                                 .background(InkBlack)
                                 .border(2.dp, if (inSweet) EmeraldVitality else MutedSlate, RoundedCornerShape(10.dp)),
                         ) {
-                            // Sweet zone overlay
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
@@ -409,6 +437,19 @@ fun ForgeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CoachMarkPill(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .background(PanelSurfaceGlass, RoundedCornerShape(14.dp))
+            .border(2.dp, color, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = color)
     }
 }
 

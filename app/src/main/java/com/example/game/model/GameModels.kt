@@ -17,12 +17,26 @@ enum class WeaponBlueprint(
     val swingCooldown: Float,
     val rangePx: Float,
     val oreCost: Int,
+    val combatStyle: String,
 ) {
-    BLADE("Blade", 1.0f, 0.08f, 0.24f, 118f, 3),
-    GREATSWORD("Greatsword", 1.48f, 0.12f, 0.36f, 152f, 5),
-    TWIN_DAGGERS("Daggers", 0.78f, 0.24f, 0.16f, 96f, 3),
-    WAR_HAMMER("Hammer", 1.56f, 0.06f, 0.39f, 134f, 5),
-    HALBERD("Halberd", 1.24f, 0.10f, 0.30f, 170f, 4),
+    BLADE("Blade", 1.0f, 0.08f, 0.24f, 122f, 3, "Clean fast crescent arc"),
+    GREATSWORD("Greatsword", 1.48f, 0.12f, 0.40f, 158f, 5, "Heavy delayed cleave + shake"),
+    TWIN_DAGGERS("Daggers", 0.62f, 0.26f, 0.17f, 102f, 3, "2-hit rapid cross flurry"),
+    WAR_HAMMER("Hammer", 1.56f, 0.06f, 0.42f, 138f, 5, "Impact crater + knockback"),
+    HALBERD("Halberd", 1.24f, 0.10f, 0.31f, 182f, 4, "Long thrust poke + sweep"),
+}
+
+enum class WeaponModifier(
+    val displayName: String,
+    val shortBadge: String,
+    val summary: String,
+    val color: Color,
+) {
+    NONE("", "", "", SoftStone),
+    VAMPIRIC("Vampiric", "LEECH", "Crits heal 8% max HP", EmeraldVitality),
+    SUNDER("Sunder", "SHRED", "Hits shred enemy armor", MoltenOrange),
+    CATALYST("Catalyst", "REACT+", "+35% elemental reaction dmg", EmberGold),
+    LINGERING("Lingering", "DUR+", "+40% status effect duration", AdventureCerulean),
 }
 
 enum class OreTier(
@@ -45,12 +59,13 @@ enum class Rarity(
     val statMult: Float,
     val color: Color,
     val salvageGold: Int,
+    val lore: String,
 ) {
-    COMMON("Common", 1.0f, RarityCommon, 25),
-    RARE("Rare", 1.18f, RarityRare, 55),
-    EPIC("Epic", 1.38f, RarityEpic, 110),
-    LEGENDARY("Legendary", 1.64f, RarityLegendary, 220),
-    MYTHIC("Mythic", 1.95f, RarityMythic, 380),
+    COMMON("Common", 1.0f, RarityCommon, 25, "Reliable steel shaped by steady hands."),
+    RARE("Rare", 1.18f, RarityRare, 55, "Tempered sharply enough to sing against bone."),
+    EPIC("Epic", 1.38f, RarityEpic, 110, "Hums with furnace memory and rare crystal dust."),
+    LEGENDARY("Legendary", 1.64f, RarityLegendary, 220, "Forged at peak heat; monsters flinch at its glare."),
+    MYTHIC("Mythic", 1.95f, RarityMythic, 380, "A sovereign relic blazing with raw elemental will."),
 }
 
 enum class ElementType(
@@ -75,38 +90,43 @@ enum class StatusReaction(
     val color: Color,
     val bonusDamageMult: Float,
     val summary: String,
+    val sfxName: String,
 ) {
     MELTBURST(
         "Meltburst!",
         ElementType.BURN,
         ElementType.FREEZE,
         Color(0xFFFF9800),
-        2.2f,
+        2.25f,
         "Thermal shock triggers massive true-damage burst.",
+        "reaction_meltburst",
     ),
     SUPERCONDUCT(
         "Superconduct!",
         ElementType.FREEZE,
         ElementType.SHOCK,
         Color(0xFF7CF3FF),
-        1.7f,
+        1.75f,
         "Cryo-volt arc shreds enemy defense by 30%.",
+        "reaction_superconduct",
     ),
     BLAST_BLOOM(
         "Blast Bloom!",
         ElementType.BURN,
         ElementType.VENOM,
         Color(0xFFB4FF39),
-        2.0f,
+        2.05f,
         "Volatile toxin ignition explodes with heavy knockback.",
+        "reaction_blast_bloom",
     ),
     TEMPEST_REND(
         "Tempest Rend!",
         ElementType.SHOCK,
         ElementType.BLEED,
         Color(0xFFFFEA00),
-        1.85f,
+        1.90f,
         "Arcing slash triggers bonus bleed rupture ticks.",
+        "reaction_tempest_rend",
     ),
 }
 
@@ -119,6 +139,7 @@ enum class BiomeType(
     val defaultOre: OreTier,
     val bonusOre: OreTier,
     val bossLabel: String,
+    val lore: String,
 ) {
     MOSSGROVE(
         "Mossgrove Ruins",
@@ -129,6 +150,7 @@ enum class BiomeType(
         OreTier.IRON,
         OreTier.SUN_COPPER,
         "Moss Knight",
+        "Once a sunlit smithing courtyard reclaimed by ancient vines and restless dead.",
     ),
     CRYSTAL_CAVERNS(
         "Crystal Caverns",
@@ -139,6 +161,7 @@ enum class BiomeType(
         OreTier.FROST_QUARTZ,
         OreTier.SUN_COPPER,
         "Ice Golem",
+        "Hollowed beneath glaciers where singing frost-veins awaken stone sentinels.",
     ),
     OBSIDIAN_CALDERA(
         "Obsidian Caldera",
@@ -149,6 +172,7 @@ enum class BiomeType(
         OreTier.EMBERITE,
         OreTier.MYTHRIL,
         "Crimson Dragon",
+        "The molten throat of the world where the Crimson Dragon guards mythic ore.",
     ),
 }
 
@@ -271,6 +295,7 @@ data class WeaponData(
     val primaryStatusPower: Int,
     val secondaryStatus: ElementType,
     val secondaryStatusPower: Int,
+    val modifier: WeaponModifier = WeaponModifier.NONE,
     val isEquipped: Boolean,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
@@ -283,6 +308,15 @@ data class WeaponData(
 
     val effectiveSecondaryPower: Int
         get() = if (secondaryStatus == ElementType.NONE) 0 else (secondaryStatusPower * (1f + enhanceLevel * 0.12f)).toInt()
+
+    /** Normalized 0..1 aura intensity driven by Quality + Enhance Level + Rarity */
+    val auraIntensity: Float
+        get() {
+            val enhancePart = enhanceLevel / 10f * 0.55f
+            val qualityPart = forgeQuality / 100f * 0.23f
+            val rarityPart = rarity.ordinal / 4f * 0.22f
+            return (enhancePart + qualityPart + rarityPart).coerceIn(0.12f, 1.0f)
+        }
 
     val auraColor: Color
         get() = when {
@@ -306,8 +340,15 @@ data class PlayerProgressData(
     val totalForged: Int = 1,
     val bossesDefeated: Int = 0,
     val soundEnabled: Boolean = true,
+    val smithXp: Int = 0,
+    val guidedForgeDone: Boolean = false,
+    val lastForgedWeaponId: Long = 0L,
 ) {
     val xpForNextLevel: Int get() = 80 + level * 45
+
+    /** Smith Rank derived cleanly from crafting & enhancing mastery XP */
+    val smithRank: Int get() = (1 + smithXp / 100).coerceAtMost(20)
+    val smithXpInRank: Int get() = smithXp % 100
 }
 
 data class BestiaryEntryData(

@@ -52,4 +52,13 @@ interface GameDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBestiary(entry: BestiaryEntryEntity)
+
+    @Query("SELECT * FROM discovered_reactions")
+    fun observeDiscoveredReactions(): Flow<List<DiscoveredReactionEntity>>
+
+    @Query("SELECT triggerCount FROM discovered_reactions WHERE reactionId = :reactionId")
+    suspend fun getReactionCount(reactionId: String): Int?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDiscoveredReaction(entity: DiscoveredReactionEntity)
 }

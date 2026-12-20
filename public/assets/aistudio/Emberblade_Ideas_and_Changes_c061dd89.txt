@@ -1,0 +1,257 @@
+================================================================================
+  EMBERBLADE – IDEAS, FEEDBACK & SUGGESTED CHANGES
+  Compiled review of the current project
+================================================================================
+
+Game Overview
+-------------
+Emberblade is a mobile Android (Jetpack Compose) action-crafting game.
+
+Core Loop:
+  1. FORGE   – Rhythm-based weapon crafting (Heat → Hammer strikes → Quench)
+  2. WILDS   – Free-roam combat across 3 biomes with mining & bosses
+  3. ARMORY  – Equip / Enhance (+0 to +10) / Salvage weapons
+  4. CODEX   – Bestiary & discovery tracking
+
+Current strengths:
+  - Solid elemental system with status reactions (Meltburst, Superconduct, etc.)
+  - Quality-based forging that actually affects stats
+  - Distinct biomes with weaknesses / resistances
+  - Performance-conscious engine (particle pools, in-place mutation)
+  - Custom Canvas rendering + synth audio + Room persistence
+
+
+================================================================================
+  SECTION 1 – HIGH-IMPACT CHANGES (Do these first)
+================================================================================
+
+1.1  Make the weapon you just forged FEEL unique
+------------------------------------------------
+Problem: After forging, the weapon mostly becomes numbers.
+Solution: Give every blueprint a distinct combat identity.
+
+Suggested changes:
+  - Unique swing arcs and trail styles per blueprint
+      • Blade      → clean fast arc
+      • Greatsword → heavy delayed swing + screen shake
+      • Twin Daggers → multi-hit flurry
+      • War Hammer → impact crater + heavy knockback
+      • Halberd   → long reach poke + wide sweep
+  - Visual aura intensity that scales with:
+      Quality + Enhance Level + Rarity
+  - Short “first swing” feedback when equipping a newly forged
+    Mythic / Legendary weapon (extra particles + stronger hitstop)
+
+
+1.2  Make elemental reactions more dramatic and readable
+--------------------------------------------------------
+You already have the data. The payoff needs to be bigger.
+
+Suggested changes:
+  - Large floating text + full-screen flash + particle explosion
+    when a reaction triggers
+  - Short enemy stagger / freeze-frame on strong reactions
+  - Codex entries that only unlock after the player personally
+    triggers each reaction (discovery feeling)
+  - Distinct particle color + SFX per reaction type
+
+
+1.3  Improve the first 5 minutes (Onboarding)
+---------------------------------------------
+Title → Forge is currently too abrupt for new players.
+
+Suggested changes:
+  - Guided first forge:
+      • Force a couple of Perfect strikes
+      • Force an elemental core so the player sees a reaction
+  - First biome should heavily reward the element the player
+    just forged so they immediately feel the system working
+  - Simple tooltip / coach marks for heat sweet spot and
+    hammer timing on first play
+
+
+1.4  Combat readability in the Wilds
+------------------------------------
+The engine is sophisticated but can become chaotic on a phone.
+
+Suggested changes:
+  - Stronger hit feedback:
+      • Hitstop on Perfect / Crit
+      • Clearer colored wind-up telegraphs for enemies
+  - Distinct silhouettes + color coding for enemy elemental affinity
+  - Simple danger indicator when a boss starts a big attack wind-up
+  - Slightly stronger knockback and screen shake on heavy hits
+
+
+================================================================================
+  SECTION 2 – PROGRESSION & DEPTH IMPROVEMENTS
+================================================================================
+
+2.1  Soft progression systems
+-----------------------------
+Current loop can feel flat after the first few weapons.
+
+Ideas:
+  - Smith Rank / Mastery level
+      Unlocks new forge techniques, blueprints, or a second core slot
+  - High-quality forges can roll unique modifiers, for example:
+      • Lifesteal on crit
+      • Shatter armor on Perfect strike
+      • Extra reaction damage
+      • Increased status duration
+  - Bosses drop unique materials that unlock special forge recipes
+    (not just more of the same ore)
+
+
+2.2  Weapon naming & personality
+--------------------------------
+Auto-generate cool names based on:
+  Ore + Element + Quality / Rarity
+
+Examples:
+  - “Emberite Greatsword of the Caldera”
+  - “Mythic Frostbite Daggers”
+  - “Sun Copper Halberd of the Storm”
+
+Also show the last-forged weapon highlighted in the Armory.
+
+
+2.3  Better salvage feel
+------------------------
+When salvaging, play a short visual of the weapon breaking
+into material particles + a satisfying sound. Make it feel
+like a real trade-off, not just a menu button.
+
+
+================================================================================
+  SECTION 3 – NEW FEATURE IDEAS (Expansions)
+================================================================================
+
+3.1  Combat expansions
+----------------------
+  - Dual-wield / stance system for Twin Daggers
+  - New blueprint ideas:
+      • Glaive (mid-range spinning attacks)
+      • Crossbow / Hand Cannon (ranged option)
+  - Weapon “Legacy” system: a weapon gains small permanent power
+    the more you use it in the same biome
+
+
+3.2  World & atmosphere
+-----------------------
+  - Day / Night cycle or weather that changes:
+      • Enemy behavior
+      • Available ores
+      • Visibility / ambient lighting
+  - Ambient forge sounds that change with heat phase
+  - More environmental storytelling in each biome
+
+
+3.3  Challenge & replayability
+------------------------------
+  - Forge Challenges (timed perfect-strike runs, limited materials)
+    that reward exclusive cosmetics or rare cores
+  - Boss rush / Endless mode in the highest biome
+  - Simple async “ghost” of another player’s weapon appearing
+    in the Wilds (optional, later)
+
+
+3.4  Codex & discovery
+----------------------
+  - Expand Codex with:
+      • Reaction entries (unlock by triggering)
+      • Weapon lore generated or written for each rarity tier
+      • Biome lore unlocked by defeating the boss
+
+
+================================================================================
+  SECTION 4 – TECHNICAL / POLISH NOTES
+================================================================================
+
+4.1  Project hygiene
+--------------------
+  - Change package name from com.example before any public release
+  - WildsEngine is large (~880 lines). Consider splitting into:
+      • Enemy AI / behavior
+      • Projectiles & hazards
+      • Particle / popup systems
+  - Gemini API key placeholder exists – could be used later for
+    AI-generated weapon lore or enemy descriptions
+
+
+4.2  Polish checklist
+---------------------
+  [ ] Weapon trail & swing feel per blueprint
+  [ ] Stronger reaction VFX + floating text
+  [ ] Guided first forge tutorial
+  [ ] Hitstop + clearer telegraphs
+  [ ] Auto-generated weapon names
+  [ ] Salvage break animation
+  [ ] Smith Rank / Mastery system (even a simple version)
+  [ ] Unique boss materials → special recipes
+  [ ] Aura intensity scaling with quality + enhance + rarity
+  [ ] Last-forged weapon highlight in Armory
+
+
+================================================================================
+  SECTION 5 – SUGGESTED IMPLEMENTATION PRIORITY
+================================================================================
+
+Priority Order (recommended):
+
+  1. Guided first forge + better reaction feedback
+     (biggest impact on first-time player experience)
+
+  2. Unique swing feel + visual identity per weapon type
+
+  3. Hit feedback improvements (hitstop, telegraphs, shake)
+
+  4. Auto weapon naming + last-forged highlight
+
+  5. Soft progression (Smith Rank or unique modifiers)
+
+  6. Salvage animation & polish
+
+  7. New blueprints / dual-wield / deeper systems
+
+
+================================================================================
+  SECTION 6 – QUICK DESIGN NOTES FOR KEY SYSTEMS
+================================================================================
+
+Elemental Reactions (current):
+  Meltburst     = Burn + Freeze   → high true damage burst
+  Superconduct  = Freeze + Shock  → defense shred
+  Blast Bloom   = Burn + Venom    → explosion + knockback
+  Tempest Rend  = Shock + Bleed   → bonus bleed rupture
+
+Make sure each one has:
+  - Distinct particle color
+  - Distinct SFX
+  - Clear floating text
+  - Slightly different combat payoff
+
+Weapon Quality Impact:
+  Higher forge quality should affect more than just base attack:
+  - Crit chance
+  - Status power
+  - Aura strength
+  - Chance of unique modifier (at high quality)
+
+Biome Fantasy:
+  Mossgrove Ruins     → green, decaying, zombies, early game
+  Crystal Caverns     → cold, crystalline, golems, mid game
+  Obsidian Caldera    → fire, volcanic, dragon, late game
+
+Keep the visual and audio identity of each biome strong.
+
+
+================================================================================
+  END OF DOCUMENT
+================================================================================
+
+This file contains the full review and all suggested changes / ideas
+for Emberblade. Use it as a living design & task list.
+
+You can ask for concrete code implementations for any section above.
+Just say which priority item or feature you want to implement next.

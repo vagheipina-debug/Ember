@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +21,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.game.engine.WildsEngine
+import com.example.game.engine.WorldShardRegistry
 import com.example.game.model.BiomeType
 import com.example.game.model.WeaponData
 import com.example.ui.components.ActionCircleButton
@@ -34,8 +36,10 @@ fun WildsScreen(
     engine: WildsEngine,
     activeBiome: BiomeType,
     equippedWeapon: WeaponData,
+    pixelArtMode: Boolean,
     frameTick: Long,
     onSelectBiome: (BiomeType) -> Unit,
+    onTogglePixelMode: () -> Unit,
     onMoveChanged: (Float, Float) -> Unit,
     onAttack: (Boolean) -> Unit,
     onDash: () -> Unit,
@@ -64,11 +68,12 @@ fun WildsScreen(
     val healReady = engine.healCooldown <= 0f && engine.heroHp < engine.heroMaxHp
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 60fps free-roam 2.5D Canvas world
+        // 60fps free-roam 2.5D Canvas world (supports nearest-neighbor pixel-art mode)
         WildsWorldCanvas(
             engine = engine,
             weapon = equippedWeapon,
             biome = activeBiome,
+            pixelArtMode = pixelArtMode,
             frameTick = frameTick,
         )
 
@@ -101,28 +106,64 @@ fun WildsScreen(
             }
         }
 
-        // Top-right mini status chip showing equipped weapon & combo hits
+        // Top-right Pixel-Art toggle + mini status chip showing equipped weapon
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 12.dp)
-                .background(PanelSurfaceGlass, RoundedCornerShape(12.dp))
-                .border(2.dp, InkBlack, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(top = 56.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "${equippedWeapon.name} +${equippedWeapon.enhanceLevel}",
-                style = MaterialTheme.typography.labelSmall,
-                color = equippedWeapon.auraColor,
-            )
-            if (nearOre) {
+            Box(
+                modifier = Modifier
+                    .testTag("pixel_mode_toggle")
+                    .minimumInteractiveComponentSize()
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (pixelArtMode) RarityEpic else PanelSurfaceGlass)
+                    .border(2.dp, InkBlack, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onTogglePixelMode)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GridOn,
+                        contentDescription = "Toggle pixel-art mode",
+                        tint = if (pixelArtMode) WarmCream else SoftStone,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (pixelArtMode) "PIXEL ON" else "PIXEL OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (pixelArtMode) WarmCream else SoftStone,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .background(PanelSurfaceGlass, RoundedCornerShape(12.dp))
+                    .border(2.dp, InkBlack, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    text = "ORE NEARBY!",
+                    text = "${equippedWeapon.name} +${equippedWeapon.enhanceLevel}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = EmberGold,
+                    color = equippedWeapon.auraColor,
                 )
+                if (nearOre) {
+                    Text(
+                        text = "ORE NEARBY!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmberGold,
+                    )
+                }
             }
         }
 
@@ -161,6 +202,39 @@ fun WildsScreen(
                             .background(MoltenOrange),
                     )
                 }
+            }
+        }
+
+        // Boss big-attack danger alert pill
+        val dangerText = engine.bossDangerLabel()
+        if (dangerText != null && !engine.defeated) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 152.dp)
+                    .background(ForgeRed, RoundedCornerShape(12.dp))
+                    .border(2.5.dp, InkBlack, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+            ) {
+                Text(dangerText, style = MaterialTheme.typography.labelLarge, color = WarmCream)
+            }
+        }
+
+        // Dramatic center elemental reaction banner during full-screen flash
+        if (engine.reactionFlashTimer > 0f && engine.reactionBannerText.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 110.dp)
+                    .background(InkBlack.copy(alpha = 0.72f), RoundedCornerShape(18.dp))
+                    .border(3.dp, Color(engine.reactionFlashColorArgb), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = engine.reactionBannerText,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Color(engine.reactionFlashColorArgb),
+                )
             }
         }
 
@@ -259,6 +333,96 @@ fun WildsScreen(
                     },
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
+            }
+
+            // Bottom-center: Compact 6-shard Open-World Mini-Map & active shard indicator
+            val currentShard = WorldShardRegistry.SHARDS[engine.currentShardIndex.coerceIn(0, WorldShardRegistry.SHARD_COUNT - 1)]
+            val heroFraction = (engine.heroX / WorldShardRegistry.WORLD_WIDTH).coerceIn(0f, 1f)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+                    .width(248.dp)
+                    .background(PanelSurfaceGlass, RoundedCornerShape(12.dp))
+                    .border(2.dp, InkBlack, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Shard ${currentShard.index + 1}/${WorldShardRegistry.SHARD_COUNT}: ${currentShard.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = currentShard.biome.accentColor,
+                    )
+                    Text(
+                        text = "${engine.loadedShardIndices.size} active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftStone,
+                    )
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(InkBlack),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val mapWidth = maxWidth
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        WorldShardRegistry.SHARDS.forEach { shard ->
+                            val isLoaded = shard.index in engine.loadedShardIndices
+                            val isCurrent = shard.index == engine.currentShardIndex
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(
+                                        shard.biome.accentColor.copy(
+                                            alpha = when {
+                                                isCurrent -> 0.95f
+                                                isLoaded -> 0.55f
+                                                else -> 0.22f
+                                            },
+                                        ),
+                                    )
+                                    .border(
+                                        width = if (isCurrent) 1.5.dp else 0.dp,
+                                        color = if (isCurrent) WarmCream else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                if (shard.hasBoss) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 3.dp)
+                                            .size(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(ForgeRed)
+                                            .border(1.dp, InkBlack, RoundedCornerShape(3.dp)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Player marker dot along continuous 9000f world
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (mapWidth - 8.dp) * heroFraction)
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(WarmCream)
+                            .border(1.5.dp, InkBlack, RoundedCornerShape(4.dp)),
+                    )
+                }
             }
         }
 

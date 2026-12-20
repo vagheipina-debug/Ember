@@ -1,9 +1,6 @@
 package com.example.game.engine
 
-import com.example.game.model.ElementType
-import com.example.game.model.EnemyType
-import com.example.game.model.StatusReaction
-import com.example.game.model.WeaponData
+import com.example.game.model.*
 
 data class ActiveStatusEffect(
     val element: ElementType,
@@ -52,7 +49,8 @@ class EntityStatusContainer {
 
 /**
  * Deterministic elemental status engine handling proc buildup, DoT ticks,
- * freeze slows, shock interrupts, bleed ruptures, and dual-element reactions.
+ * freeze slows, shock interrupts, bleed ruptures, WeaponModifier hooks,
+ * and dual-element reactions.
  */
 object StatusEngine {
 
@@ -85,6 +83,13 @@ object StatusEngine {
         buildupMultiplier: Float = 1f,
     ): List<StatusApplicationResult> {
         val results = mutableListOf<StatusApplicationResult>()
+        val durationMult = if (weapon.modifier == WeaponModifier.LINGERING) 1.4f else 1f
+        val reactionMult = if (weapon.modifier == WeaponModifier.CATALYST) 1.35f else 1f
+
+        if (weapon.modifier == WeaponModifier.SUNDER) {
+            container.defenseShredTimer = container.defenseShredTimer.coerceAtLeast(4.0f)
+        }
+
         if (weapon.primaryStatus != ElementType.NONE) {
             applyElement(
                 container = container,
@@ -93,6 +98,8 @@ object StatusEngine {
                 enemyType = enemyType,
                 weaponAtk = weapon.effectiveAttack,
                 buildupMultiplier = buildupMultiplier,
+                durationMultiplier = durationMult,
+                reactionDamageMultiplier = reactionMult,
             )?.let { results.add(it) }
         }
         if (weapon.secondaryStatus != ElementType.NONE) {
@@ -103,6 +110,8 @@ object StatusEngine {
                 enemyType = enemyType,
                 weaponAtk = weapon.effectiveAttack,
                 buildupMultiplier = buildupMultiplier,
+                durationMultiplier = durationMult,
+                reactionDamageMultiplier = reactionMult,
             )?.let { results.add(it) }
         }
         return results
@@ -115,6 +124,8 @@ object StatusEngine {
         enemyType: EnemyType,
         weaponAtk: Int,
         buildupMultiplier: Float = 1f,
+        durationMultiplier: Float = 1f,
+        reactionDamageMultiplier: Float = 1f,
     ): StatusApplicationResult? {
         if (element == ElementType.NONE || power <= 0) return null
 
@@ -131,15 +142,16 @@ object StatusEngine {
 
         container.buildup[element] = 0f
 
-        // Check if this triggers a dual-element reaction with an existing active status
         for (existingElement in container.active.keys.toList()) {
             val reaction = findReaction(existingElement, element)
             if (reaction != null) {
                 container.active.remove(existingElement)
                 if (reaction == StatusReaction.SUPERCONDUCT) {
-                    container.defenseShredTimer = 6.0f
+                    container.defenseShredTimer = 6.0f * durationMultiplier
                 }
-                val bonusDamage = (weaponAtk * reaction.bonusDamageMult).toInt().coerceAtLeast(18)
+                val bonusDamage = (weaponAtk * reaction.bonusDamageMult * reactionDamageMultiplier)
+                    .toInt()
+                    .coerceAtLeast(18)
                 return StatusApplicationResult(
                     triggeredStatus = element,
                     reaction = reaction,
@@ -163,7 +175,7 @@ object StatusEngine {
         }
         container.active[element] = ActiveStatusEffect(
             element = element,
-            remainingTime = DEFAULT_DURATION,
+            remainingTime = DEFAULT_DURATION * durationMultiplier,
             stacks = nextStacks,
             tickTimer = tickInterval,
             sourcePower = (weaponAtk + power) / 2,

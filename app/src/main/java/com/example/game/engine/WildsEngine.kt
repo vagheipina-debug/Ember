@@ -6,123 +6,24 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Pooled particle entry mutated in-place (zero allocation during 60fps Canvas draws).
- */
-class PooledParticle {
-    var active: Boolean = false
-    var x: Float = 0f
-    var y: Float = 0f
-    var vx: Float = 0f
-    var vy: Float = 0f
-    var size: Float = 5f
-    var life: Float = 0f
-    var maxLife: Float = 0.5f
-    var colorArgb: Int = 0xFFFFD166.toInt()
-    var gravity: Float = 160f
-}
-
-class FloatingPopup {
-    var active: Boolean = false
-    var x: Float = 0f
-    var y: Float = 0f
-    var vy: Float = -68f
-    var text: String = ""
-    var life: Float = 0f
-    var maxLife: Float = 0.9f
-    var colorArgb: Int = 0xFFFFFFFF.toInt()
-    var isBig: Boolean = false
-}
-
-class EnemyEntity(
-    val uid: Int,
-    val type: EnemyType,
-    var x: Float,
-    var y: Float,
-    val patrolMinX: Float,
-    val patrolMaxX: Float,
-) {
-    var hp: Int = type.maxHp
-    var facing: Float = -1f
-    var patrolDir: Float = 1f
-    var animTime: Float = Random.nextFloat() * 6f
-    var hitFlashTimer: Float = 0f
-    var attackCooldown: Float = 1.6f + Random.nextFloat() * 0.9f
-    var windupTimer: Float = 0f
-    var windupDuration: Float = 0f
-    var windupKind: Int = 0 // 0=melee lunge, 1=fireball spread, 2=meteor rain
-    var aggroActive: Boolean = false
-    var lungeVx: Float = 0f
-    var knockbackVx: Float = 0f
-    var dead: Boolean = false
-    var deathFade: Float = 1f
-    var bossPhaseCycle: Int = 0
-    val status: EntityStatusContainer = EntityStatusContainer()
-}
-
-class OreNodeEntity(
-    val uid: Int,
-    val oreTier: OreTier,
-    val x: Float,
-    val y: Float,
-    val maxHits: Int = 3,
-) {
-    var remainingHits: Int = maxHits
-    var hitFlash: Float = 0f
-    var respawnTimer: Float = 0f
-    val isDepleted: Boolean get() = remainingHits <= 0
-}
-
-class FireProjectile {
-    var active: Boolean = false
-    var x: Float = 0f
-    var y: Float = 0f
-    var vx: Float = 0f
-    var vy: Float = 0f
-    var radius: Float = 20f
-    var damage: Int = 22
-    var life: Float = 0f
-    var colorArgb: Int = 0xFFFF5722.toInt()
-}
-
-class GroundHazard {
-    var active: Boolean = false
-    var x: Float = 0f
-    var y: Float = 0f
-    var radius: Float = 74f
-    var timer: Float = 1.15f
-    var maxTimer: Float = 1.15f
-    var erupted: Boolean = false
-    var damage: Int = 28
-}
-
-sealed class WildsEvent {
-    data class OreMined(val oreId: String, val qty: Int, val xp: Int) : WildsEvent()
-    data class EnemyDefeated(
-        val type: EnemyType,
-        val xp: Int,
-        val gold: Int,
-        val dropMaterialId: String,
-    ) : WildsEvent()
-    data class Sfx(val name: String) : WildsEvent()
-    data object HeroDefeated : WildsEvent()
-}
-
-/**
  * High-performance 2.5D free-roam simulation engine for World 2 (Wilds Frontier).
- * Keeps particle & popup pools capped and pre-allocated for steady 60fps mobile play.
+ * Features distinct per-blueprint swing feel, dramatic reaction flashes & hitstop,
+ * enemy stagger, impact craters, first-swing legendary fanfare, and pooled entities.
  */
 class WildsEngine(
     biome: BiomeType = BiomeType.MOSSGROVE,
     maxHp: Int = 180,
 ) {
     companion object {
-        const val WORLD_WIDTH = 2100f
+        const val WORLD_WIDTH = WorldShardRegistry.WORLD_WIDTH
+        const val AI_ACTIVE_RANGE = 980f
         const val LANE_MIN_Y = 0.56f
         const val LANE_MAX_Y = 0.90f
         const val MAX_PARTICLES = 72
         const val MAX_POPUPS = 20
         const val MAX_PROJECTILES = 16
         const val MAX_HAZARDS = 8
+        const val MAX_CRATERS = 4
         const val HEAL_COOLDOWN_SEC = 8.0f
         const val DASH_COOLDOWN_SEC = 1.05f
         const val MINE_RANGE = 118f
@@ -130,10 +31,18 @@ class WildsEngine(
 
     var biome: BiomeType = biome
         private set
+    var previousBiome: BiomeType = biome
+        private set
+    var biomeBlendAlpha: Float = 1f
+        private set
+    var currentShardIndex: Int = 0
+        private set
+    val loadedShardIndices: MutableSet<Int> = mutableSetOf()
+    private val defeatedEnemyUids: MutableSet<Int> = mutableSetOf()
 
     // Hero world state
     var heroX: Float = 260f
-    var heroYNorm: Float = 0.74f // 0..1 screen-space height inside walkable lane
+    var heroYNorm: Float = 0.74f
     var heroFacing: Float = 1f
     var heroHp: Int = maxHp
     var heroMaxHp: Int = maxHp
@@ -142,7 +51,7 @@ class WildsEngine(
     var heroHitFlash: Float = 0f
     var invulnTimer: Float = 0f
 
-    // Combat action timers
+    // Combat action timers & blueprint visual trail state
     var attackTimer: Float = 0f
     var attackCooldown: Float = 0f
     var comboStep: Int = 1
@@ -153,12 +62,19 @@ class WildsEngine(
     var dashDirX: Float = 1f
     var dashDirY: Float = 0f
     var healCooldown: Float = 0f
-    var burstCharge: Float = 35f
+    var burstCharge: Float = 45f
     var slashArcTimer: Float = 0f
-    var slashArcAngle: Float = 0f
+    var slashArcMax: Float = 0.22f
+    var slashBlueprint: WeaponBlueprint = WeaponBlueprint.BLADE
     var slashColorArgb: Int = 0xFFFFD166.toInt()
     var hitCount: Int = 0
     var defeated: Boolean = false
+    var firstSwingWeaponId: Long = -1L
+
+    // Full-screen elemental reaction flash feedback
+    var reactionFlashTimer: Float = 0f
+    var reactionFlashColorArgb: Int = 0xFFFF9800.toInt()
+    var reactionBannerText: String = ""
 
     // Camera (smooth lerp follow) + shake + hit-stop
     var cameraX: Float = 0f
@@ -174,9 +90,11 @@ class WildsEngine(
     val popups: Array<FloatingPopup> = Array(MAX_POPUPS) { FloatingPopup() }
     val projectiles: Array<FireProjectile> = Array(MAX_PROJECTILES) { FireProjectile() }
     val hazards: Array<GroundHazard> = Array(MAX_HAZARDS) { GroundHazard() }
+    val craters: Array<ImpactCrater> = Array(MAX_CRATERS) { ImpactCrater() }
 
     private var particleCursor = 0
     private var popupCursor = 0
+    private var craterCursor = 0
     private val pendingEvents = mutableListOf<WildsEvent>()
     private var nextEnemyUid = 1
 
@@ -191,11 +109,19 @@ class WildsEngine(
         return copy
     }
 
+    fun armFirstSwing(weapon: WeaponData) {
+        if (weapon.rarity >= Rarity.LEGENDARY) {
+            firstSwingWeaponId = weapon.id
+        }
+    }
+
     fun loadBiome(target: BiomeType, maxHp: Int, healToFull: Boolean) {
         biome = target
+        previousBiome = target
+        biomeBlendAlpha = 1f
         heroMaxHp = maxHp
         if (healToFull || heroHp <= 0) heroHp = maxHp
-        heroX = 240f
+        heroX = WorldShardRegistry.fastTravelX(target)
         heroYNorm = 0.75f
         heroFacing = 1f
         defeated = false
@@ -205,50 +131,93 @@ class WildsEngine(
         dashTimer = 0f
         invulnTimer = 0.4f
         slashArcTimer = 0f
-        cameraX = 0f
+        reactionFlashTimer = 0f
         shakeIntensity = 0f
         hitStopTimer = 0f
 
         enemies.clear()
         oreNodes.clear()
+        loadedShardIndices.clear()
+        defeatedEnemyUids.clear()
         particles.forEach { it.active = false }
         popups.forEach { it.active = false }
         projectiles.forEach { it.active = false }
         hazards.forEach { it.active = false }
+        craters.forEach { it.active = false }
 
-        when (target) {
-            BiomeType.MOSSGROVE -> {
-                oreNodes.add(OreNodeEntity(1, OreTier.IRON, 470f, 0.67f))
-                oreNodes.add(OreNodeEntity(2, OreTier.IRON, 980f, 0.82f))
-                oreNodes.add(OreNodeEntity(3, OreTier.SUN_COPPER, 1480f, 0.69f))
-                oreNodes.add(OreNodeEntity(4, OreTier.IRON, 1860f, 0.79f))
+        currentShardIndex = WorldShardRegistry.shardIndexAt(heroX)
+        streamShardsAround(currentShardIndex)
+        cameraX = (heroX - viewportWidth * 0.36f)
+            .coerceIn(0f, (WORLD_WIDTH - viewportWidth).coerceAtLeast(0f))
+    }
 
-                spawnEnemy(EnemyType.ASH_ZOMBIE, 660f, 0.73f, 520f, 860f)
-                spawnEnemy(EnemyType.FOREST_SLIME, 890f, 0.82f, 760f, 1080f)
-                spawnEnemy(EnemyType.ASH_ZOMBIE, 1180f, 0.70f, 1020f, 1340f)
-                spawnEnemy(EnemyType.ASH_ZOMBIE, 1450f, 0.80f, 1300f, 1620f)
-                spawnEnemy(EnemyType.MOSS_KNIGHT, 1790f, 0.73f, 1580f, 1980f)
+    /** Seamless waystone jump keeping defeated bosses and world state intact. */
+    fun fastTravelTo(target: BiomeType) {
+        val destX = WorldShardRegistry.fastTravelX(target)
+        previousBiome = biome
+        biome = target
+        biomeBlendAlpha = if (previousBiome == target) 1f else 0f
+        heroX = destX
+        heroYNorm = 0.75f
+        heroFacing = 1f
+        invulnTimer = 0.6f
+        projectiles.forEach { it.active = false }
+        hazards.forEach { it.active = false }
+        currentShardIndex = WorldShardRegistry.shardIndexAt(heroX)
+        streamShardsAround(currentShardIndex)
+        cameraX = (heroX - viewportWidth * 0.36f)
+            .coerceIn(0f, (WORLD_WIDTH - viewportWidth).coerceAtLeast(0f))
+        spawnBurst(heroX, heroYNorm - 0.04f, colorToArgb(target.accentColor), 16, speed = 220f, gravity = -40f)
+        pendingEvents.add(WildsEvent.BiomeChanged(target, WorldShardRegistry.shardAt(heroX).label))
+    }
+
+    private fun streamShardsAround(centerIdx: Int) {
+        val wanted = ((centerIdx - 1)..(centerIdx + 1))
+            .filter { it in 0 until WorldShardRegistry.SHARD_COUNT }
+            .toSet()
+
+        // Unload distant shards cleanly
+        val toUnload = loadedShardIndices - wanted
+        if (toUnload.isNotEmpty()) {
+            enemies.removeAll { it.shardIndex in toUnload }
+            oreNodes.removeAll { it.shardIndex in toUnload }
+            loadedShardIndices.removeAll(toUnload)
+        }
+
+        // Load newly entered neighbor shards
+        for (idx in wanted) {
+            if (idx in loadedShardIndices) continue
+            val shard = WorldShardRegistry.SHARDS[idx]
+            for (os in shard.oreSpawns) {
+                oreNodes.add(OreNodeEntity(os.uid, os.oreTier, os.x, os.yNorm, maxHits = 3, shardIndex = idx))
             }
-            BiomeType.CRYSTAL_CAVERNS -> {
-                oreNodes.add(OreNodeEntity(1, OreTier.FROST_QUARTZ, 440f, 0.68f))
-                oreNodes.add(OreNodeEntity(2, OreTier.SUN_COPPER, 940f, 0.83f))
-                oreNodes.add(OreNodeEntity(3, OreTier.FROST_QUARTZ, 1390f, 0.68f))
-                oreNodes.add(OreNodeEntity(4, OreTier.FROST_QUARTZ, 1840f, 0.81f))
-
-                spawnEnemy(EnemyType.CAVE_ZOMBIE, 680f, 0.72f, 540f, 880f)
-                spawnEnemy(EnemyType.SHOCK_BEETLE, 1040f, 0.80f, 880f, 1220f)
-                spawnEnemy(EnemyType.CAVE_ZOMBIE, 1320f, 0.70f, 1180f, 1480f)
-                spawnEnemy(EnemyType.ICE_GOLEM, 1760f, 0.74f, 1540f, 1960f)
+            for (es in shard.enemySpawns) {
+                if (es.uid in defeatedEnemyUids) continue
+                val entity = EnemyEntity(es.uid, es.type, es.x, es.yNorm, es.patrolMinX, es.patrolMaxX).apply {
+                    shardIndex = idx
+                }
+                enemies.add(entity)
             }
-            BiomeType.OBSIDIAN_CALDERA -> {
-                oreNodes.add(OreNodeEntity(1, OreTier.EMBERITE, 430f, 0.67f))
-                oreNodes.add(OreNodeEntity(2, OreTier.EMBERITE, 920f, 0.84f))
-                oreNodes.add(OreNodeEntity(3, OreTier.MYTHRIL, 1840f, 0.66f))
+            loadedShardIndices.add(idx)
+        }
+    }
 
-                spawnEnemy(EnemyType.MAGMA_HOUND, 690f, 0.74f, 540f, 920f)
-                spawnEnemy(EnemyType.MAGMA_HOUND, 1060f, 0.81f, 900f, 1240f)
-                // Crimson Dragon Boss guarding the caldera plateau!
-                spawnEnemy(EnemyType.CRIMSON_DRAGON, 1620f, 0.69f, 1280f, 1950f)
+    private fun updateShardAndBiomeTransitions(dt: Float) {
+        if (biomeBlendAlpha < 1f) {
+            biomeBlendAlpha = (biomeBlendAlpha + dt * 1.4f).coerceAtMost(1f)
+        }
+        val newIdx = WorldShardRegistry.shardIndexAt(heroX)
+        if (newIdx != currentShardIndex) {
+            currentShardIndex = newIdx
+            streamShardsAround(newIdx)
+            val newShard = WorldShardRegistry.SHARDS[newIdx]
+            if (newShard.biome != biome) {
+                previousBiome = biome
+                biome = newShard.biome
+                biomeBlendAlpha = 0f
+                pendingEvents.add(WildsEvent.BiomeChanged(newShard.biome, newShard.label))
+            } else {
+                spawnPopup(heroX, heroYNorm - 0.14f, newShard.label, colorToArgb(newShard.biome.accentColor), big = true)
             }
         }
     }
@@ -274,6 +243,16 @@ class WildsEngine(
     }
 
     fun activeBoss(): EnemyEntity? = enemies.firstOrNull { !it.dead && it.type.isBoss }
+
+    fun bossDangerLabel(): String? {
+        val boss = activeBoss() ?: return null
+        if (boss.windupTimer <= 0f) return null
+        return when (boss.windupKind) {
+            1 -> "DANGER: FIREBALL BARRAGE!"
+            2 -> "DANGER: METEOR FLAME RAIN!"
+            else -> "DANGER: ${boss.type.displayName.uppercase()} ATTACK!"
+        }
+    }
 
     fun triggerHeal(): Boolean {
         if (defeated || healCooldown > 0f || heroHp >= heroMaxHp) return false
@@ -319,14 +298,14 @@ class WildsEngine(
         node.remainingHits -= 1
         node.hitFlash = 0.16f
         shakeIntensity = max(shakeIntensity, 5.5f)
-        spawnBurst(node.x, node.y, oreColorArgb(node.oreTier), 12, speed = 180f, gravity = 240f)
+        spawnBurst(node.x, node.y, colorToArgb(node.oreTier.tint), 12, speed = 180f, gravity = 240f)
         pendingEvents.add(WildsEvent.Sfx("mine"))
 
         if (node.isDepleted) {
             node.respawnTimer = 14f
             val qty = 2 + if (Random.nextFloat() < 0.35f) 1 else 0
             val xp = 12 + node.oreTier.tier * 6
-            spawnPopup(node.x, node.y - 0.05f, "+$qty ${node.oreTier.displayName}", oreColorArgb(node.oreTier), big = true)
+            spawnPopup(node.x, node.y - 0.05f, "+$qty ${node.oreTier.displayName}", colorToArgb(node.oreTier.tint), big = true)
             pendingEvents.add(WildsEvent.OreMined(node.oreTier.id, qty, xp))
             shakeIntensity = max(shakeIntensity, 8.5f)
         } else {
@@ -340,21 +319,33 @@ class WildsEngine(
         if (isBurst && burstCharge < 100f) return false
         if (!isBurst && attackCooldown > 0f) return false
 
+        val isFirstSwing = weapon.id == firstSwingWeaponId && weapon.id > 0L
+        if (isFirstSwing) {
+            firstSwingWeaponId = -1L
+            spawnPopup(heroX, heroYNorm - 0.14f, "${weapon.rarity.displayName.uppercase()} UNLEASHED!", colorToArgb(weapon.rarity.color), big = true)
+            spawnBurst(heroX + heroFacing * 46f, heroYNorm - 0.04f, colorToArgb(weapon.rarity.color), 18, speed = 250f, gravity = 90f)
+            pendingEvents.add(WildsEvent.Sfx("first_swing"))
+        }
+
         if (isBurst) {
             burstCharge = 0f
             attackCooldown = 0.38f
             attackTimer = 0.34f
             comboStep = 3
             heroAnim = HeroAnimState.ATTACK_3
-            shakeIntensity = max(shakeIntensity, 14f)
+            shakeIntensity = max(shakeIntensity, 15f)
             pendingEvents.add(WildsEvent.Sfx("burst"))
         } else {
             attackCooldown = weapon.blueprint.swingCooldown
-            attackTimer = 0.24f
-            if (comboResetTimer > 0f) {
-                comboStep = if (comboStep >= 3) 1 else comboStep + 1
+            attackTimer = when (weapon.blueprint) {
+                WeaponBlueprint.GREATSWORD, WeaponBlueprint.WAR_HAMMER -> 0.30f
+                WeaponBlueprint.TWIN_DAGGERS -> 0.18f
+                else -> 0.24f
+            }
+            comboStep = if (comboResetTimer > 0f) {
+                if (comboStep >= 3) 1 else comboStep + 1
             } else {
-                comboStep = 1
+                1
             }
             comboResetTimer = 0.95f
             heroAnim = when (comboStep) {
@@ -362,41 +353,78 @@ class WildsEngine(
                 2 -> HeroAnimState.ATTACK_2
                 else -> HeroAnimState.ATTACK_3
             }
-            pendingEvents.add(WildsEvent.Sfx("slash"))
+            // Distinct swing audio per blueprint!
+            val sfx = when (weapon.blueprint) {
+                WeaponBlueprint.TWIN_DAGGERS -> "slash_fast"
+                WeaponBlueprint.GREATSWORD -> "slash_heavy"
+                WeaponBlueprint.WAR_HAMMER -> "hammer_slam"
+                else -> "slash"
+            }
+            pendingEvents.add(WildsEvent.Sfx(sfx))
         }
 
-        slashArcTimer = 0.20f
-        slashArcAngle = when (comboStep) {
-            1 -> -0.5f
-            2 -> 0.55f
-            else -> 0f
-        }
+        // Blueprint-specific slash arc & impact crater
+        slashBlueprint = weapon.blueprint
+        slashArcMax = if (weapon.blueprint == WeaponBlueprint.GREATSWORD) 0.28f else 0.21f
+        slashArcTimer = slashArcMax
         slashColorArgb = colorToArgb(weapon.auraColor)
 
-        // Forgiving melee hitbox so combat feels super snappy
-        val reach = weapon.blueprint.rangePx + if (isBurst) 88f else 28f
-        val verticalAllowance = if (isBurst) 0.26f else 0.16f
-        var hitAny = false
+        if (weapon.blueprint == WeaponBlueprint.WAR_HAMMER || isBurst) {
+            spawnCrater(
+                x = heroX + heroFacing * 68f,
+                y = heroYNorm,
+                radius = if (isBurst) 130f else 98f,
+                colorArgb = colorToArgb(weapon.auraColor),
+            )
+            shakeIntensity = max(shakeIntensity, if (isBurst) 16f else 10.5f)
+        }
 
-        for (enemy in enemies) {
-            if (enemy.dead) continue
-            val dx = enemy.x - heroX
-            val dyNorm = abs(enemy.y - heroYNorm)
-            val inFront = isBurst || (dx * heroFacing >= -46f)
-            if (inFront && abs(dx) <= reach + enemy.type.radius && dyNorm <= verticalAllowance) {
-                hitAny = true
-                applyHitToEnemy(enemy, weapon, isBurst)
+        // Twin Daggers perform a 2-hit rapid flurry per attack!
+        val strikes = if (weapon.blueprint == WeaponBlueprint.TWIN_DAGGERS && !isBurst) 2 else 1
+        val reach = weapon.blueprint.rangePx + if (isBurst) 90f else 28f
+        val verticalAllowance = if (isBurst) 0.28f else if (weapon.blueprint == WeaponBlueprint.HALBERD) 0.14f else 0.18f
+        var hitAny = false
+        var hadHeavyImpact = isFirstSwing
+
+        for (hitIndex in 0 until strikes) {
+            for (enemy in enemies) {
+                if (enemy.dead) continue
+                val dx = enemy.x - heroX
+                val dyNorm = abs(enemy.y - heroYNorm)
+                val inFront = isBurst || (dx * heroFacing >= -46f)
+                if (inFront && abs(dx) <= reach + enemy.type.radius && dyNorm <= verticalAllowance) {
+                    hitAny = true
+                    if (applyHitToEnemy(enemy, weapon, isBurst, flurryOffset = hitIndex)) {
+                        hadHeavyImpact = true
+                    }
+                }
             }
         }
 
         if (hitAny) {
-            hitStopTimer = if (isBurst) 0.065f else 0.028f
-            shakeIntensity = max(shakeIntensity, if (isBurst) 16f else if (comboStep == 3) 9f else 5f)
+            hitStopTimer = when {
+                isBurst -> 0.075f
+                hadHeavyImpact -> 0.050f
+                weapon.blueprint == WeaponBlueprint.GREATSWORD || weapon.blueprint == WeaponBlueprint.WAR_HAMMER -> 0.045f
+                else -> 0.025f
+            }
+            val shakeBoost = when (weapon.blueprint) {
+                WeaponBlueprint.WAR_HAMMER -> 12f
+                WeaponBlueprint.GREATSWORD -> 11f
+                WeaponBlueprint.HALBERD -> 7.5f
+                else -> 6f
+            }
+            shakeIntensity = max(shakeIntensity, if (isBurst) 17f else if (hadHeavyImpact) shakeBoost + 4f else shakeBoost)
         }
         return hitAny
     }
 
-    private fun applyHitToEnemy(enemy: EnemyEntity, weapon: WeaponData, isBurst: Boolean) {
+    private fun applyHitToEnemy(
+        enemy: EnemyEntity,
+        weapon: WeaponData,
+        isBurst: Boolean,
+        flurryOffset: Int,
+    ): Boolean {
         val isCrit = isBurst || Random.nextFloat() < weapon.critChance
         val dmg = StatusEngine.calculateFinalHitDamage(
             weapon = weapon,
@@ -409,15 +437,32 @@ class WildsEngine(
         enemy.hp = (enemy.hp - dmg).coerceAtLeast(0)
         enemy.hitFlashTimer = 0.14f
         enemy.aggroActive = true
-        enemy.knockbackVx = heroFacing * if (enemy.type.isBoss) 58f else 175f
+
+        // Distinct knockback per blueprint!
+        val kbBase = when (weapon.blueprint) {
+            WeaponBlueprint.WAR_HAMMER -> 280f
+            WeaponBlueprint.GREATSWORD -> 235f
+            WeaponBlueprint.HALBERD -> 190f
+            WeaponBlueprint.BLADE -> 165f
+            WeaponBlueprint.TWIN_DAGGERS -> 105f
+        }
+        enemy.knockbackVx = heroFacing * if (enemy.type.isBoss) kbBase * 0.34f else kbBase
+
+        // Vampiric modifier heals hero on critical hits!
+        if (isCrit && weapon.modifier == WeaponModifier.VAMPIRIC && heroHp < heroMaxHp) {
+            val leech = (heroMaxHp * 0.08f).toInt().coerceAtLeast(8)
+            heroHp = (heroHp + leech).coerceAtMost(heroMaxHp)
+            spawnPopup(heroX, heroYNorm - 0.10f, "+$leech", 0xFF2ECC71.toInt(), big = false)
+        }
+
         hitCount += 1
         if (!isBurst) {
-            burstCharge = (burstCharge + 10f).coerceAtMost(100f)
+            burstCharge = (burstCharge + if (weapon.blueprint == WeaponBlueprint.TWIN_DAGGERS) 7f else 11f).coerceAtMost(100f)
         }
 
         val popupColor = if (isBurst) colorToArgb(weapon.auraColor) else if (isCrit) 0xFFFFD166.toInt() else 0xFFFFFFFF.toInt()
         val label = if (isCrit) "$dmg!" else "$dmg"
-        spawnPopup(enemy.x, enemy.y - 0.09f, label, popupColor, big = isCrit || isBurst)
+        spawnPopup(enemy.x, enemy.y - 0.09f - flurryOffset * 0.045f, label, popupColor, big = isCrit || isBurst)
         spawnBurst(
             enemy.x,
             enemy.y - 0.03f,
@@ -427,7 +472,7 @@ class WildsEngine(
             gravity = 190f,
         )
 
-        // Apply StatusEngine buildup & reactions
+        var heavyTriggered = isCrit
         val results = StatusEngine.applyWeaponStatuses(
             container = enemy.status,
             weapon = weapon,
@@ -440,17 +485,29 @@ class WildsEngine(
             }
             val reaction = res.reaction
             if (reaction != null) {
+                heavyTriggered = true
                 enemy.hp = (enemy.hp - res.reactionDamage).coerceAtLeast(0)
+                enemy.staggerTimer = 0.65f
+                if (reaction == StatusReaction.BLAST_BLOOM) {
+                    enemy.knockbackVx = heroFacing * if (enemy.type.isBoss) 110f else 330f
+                }
+                // Full-screen elemental reaction flash + huge popup + distinct SFX + Codex discovery!
+                reactionFlashTimer = 0.34f
+                reactionFlashColorArgb = colorToArgb(reaction.color)
+                reactionBannerText = "${reaction.displayName.uppercase()} ${res.reactionDamage}"
                 spawnPopup(
                     enemy.x,
-                    enemy.y - 0.16f,
+                    enemy.y - 0.19f,
                     "${reaction.displayName} ${res.reactionDamage}",
                     colorToArgb(reaction.color),
                     big = true,
                 )
-                spawnBurst(enemy.x, enemy.y - 0.04f, colorToArgb(reaction.color), 16, speed = 260f, gravity = 120f)
-                shakeIntensity = max(shakeIntensity, 12f)
-                pendingEvents.add(WildsEvent.Sfx("burst"))
+                spawnBurst(enemy.x, enemy.y - 0.04f, colorToArgb(reaction.color), 22, speed = 290f, gravity = 100f)
+                spawnCrater(enemy.x, enemy.y, 110f, colorToArgb(reaction.color))
+                shakeIntensity = max(shakeIntensity, 16f)
+                hitStopTimer = max(hitStopTimer, 0.075f)
+                pendingEvents.add(WildsEvent.Sfx(reaction.sfxName))
+                pendingEvents.add(WildsEvent.ReactionTriggered(reaction))
             } else if (res.triggeredStatus != null) {
                 spawnPopup(
                     enemy.x,
@@ -465,11 +522,13 @@ class WildsEngine(
         if (enemy.hp <= 0 && !enemy.dead) {
             handleEnemyDefeated(enemy)
         }
+        return heavyTriggered
     }
 
     private fun handleEnemyDefeated(enemy: EnemyEntity) {
         enemy.dead = true
         enemy.deathFade = 1f
+        defeatedEnemyUids.add(enemy.uid)
         spawnBurst(enemy.x, enemy.y - 0.04f, 0xFFFFB703.toInt(), 18, speed = 210f, gravity = 170f)
         spawnPopup(enemy.x, enemy.y - 0.14f, "+${enemy.type.goldReward}g", 0xFFFFD166.toInt(), big = true)
         pendingEvents.add(
@@ -487,20 +546,21 @@ class WildsEngine(
         val dt = rawDt.coerceIn(0f, 0.05f)
         elapsedTime += dt
 
-        // Shake & hit-stop always decay smoothly
         shakeIntensity = (shakeIntensity - dt * 32f).coerceAtLeast(0f)
+        if (reactionFlashTimer > 0f) {
+            reactionFlashTimer = (reactionFlashTimer - dt).coerceAtLeast(0f)
+        }
         if (hitStopTimer > 0f) {
             hitStopTimer -= dt
             return
         }
 
-        // Update particles and popups even if defeated
         updateParticles(dt)
         updatePopups(dt)
+        updateCraters(dt)
 
         if (defeated) return
 
-        // Timers
         if (attackCooldown > 0f) attackCooldown = (attackCooldown - dt).coerceAtLeast(0f)
         if (attackTimer > 0f) attackTimer = (attackTimer - dt).coerceAtLeast(0f)
         if (mineTimer > 0f) mineTimer = (mineTimer - dt).coerceAtLeast(0f)
@@ -514,7 +574,6 @@ class WildsEngine(
             if (comboResetTimer == 0f) comboStep = 1
         }
 
-        // Hero movement
         if (dashTimer > 0f) {
             dashTimer = (dashTimer - dt).coerceAtLeast(0f)
             heroX = (heroX + dashDirX * 690f * dt).coerceIn(72f, WORLD_WIDTH - 72f)
@@ -535,24 +594,22 @@ class WildsEngine(
         }
         heroAnimTime += dt
 
-        // Smooth lerp camera follow tied to player world X
+        // Stream shards seamlessly and fade biomes as player crosses 3000f / 6000f
+        updateShardAndBiomeTransitions(dt)
+
         val targetCam = (heroX - viewportWidth * 0.36f)
             .coerceIn(0f, (WORLD_WIDTH - viewportWidth).coerceAtLeast(0f))
         val lerpAlpha = (1f - exp(-7.2f * dt)).coerceIn(0f, 1f)
         cameraX += (targetCam - cameraX) * lerpAlpha
 
-        // Ore node flashes & respawn
         for (node in oreNodes) {
             if (node.hitFlash > 0f) node.hitFlash = (node.hitFlash - dt).coerceAtLeast(0f)
             if (node.isDepleted) {
                 node.respawnTimer -= dt
-                if (node.respawnTimer <= 0f) {
-                    node.remainingHits = node.maxHits
-                }
+                if (node.respawnTimer <= 0f) node.remainingHits = node.maxHits
             }
         }
 
-        // Enemies & Status ticks
         updateEnemies(dt)
         updateProjectiles(dt)
         updateHazards(dt)
@@ -570,14 +627,15 @@ class WildsEngine(
 
             e.animTime += dt
             if (e.hitFlashTimer > 0f) e.hitFlashTimer = (e.hitFlashTimer - dt).coerceAtLeast(0f)
+            if (e.staggerTimer > 0f) {
+                e.staggerTimer = (e.staggerTimer - dt).coerceAtLeast(0f)
+            }
 
-            // Apply knockback decay
             if (abs(e.knockbackVx) > 2f) {
                 e.x = (e.x + e.knockbackVx * dt).coerceIn(80f, WORLD_WIDTH - 80f)
                 e.knockbackVx *= exp(-8f * dt)
             }
 
-            // StatusEngine tick (DoT, Freeze slow, Bleed rupture)
             val tickEvents = StatusEngine.tick(e.status, dt)
             for (te in tickEvents) {
                 e.hp = (e.hp - te.damage).coerceAtLeast(0)
@@ -589,38 +647,33 @@ class WildsEngine(
                     break
                 }
             }
-            if (e.dead) continue
+            if (e.dead || e.staggerTimer > 0f) continue
 
             val speedMult = e.status.speedMultiplier()
             val dx = heroX - e.x
+            // Mobile performance rule: skip expensive AI thinking for distant enemies
+            if (abs(dx) > AI_ACTIVE_RANGE) continue
             val dy = (heroYNorm - e.y) * 320f
             val dist = hypot(dx, dy)
 
-            // Aggro check
             val aggroRange = if (e.type == EnemyType.CRIMSON_DRAGON) 680f else 390f
             if (dist < aggroRange) e.aggroActive = true
 
             if (e.windupTimer > 0f) {
                 e.windupTimer -= dt * speedMult
                 e.facing = if (dx >= 0f) 1f else -1f
-                if (e.windupTimer <= 0f) {
-                    executeEnemyAttack(e, dx, dy)
-                }
+                if (e.windupTimer <= 0f) executeEnemyAttack(e, dx, dy)
                 continue
             }
 
-            if (e.attackCooldown > 0f) {
-                e.attackCooldown -= dt * speedMult
-            }
+            if (e.attackCooldown > 0f) e.attackCooldown -= dt * speedMult
 
             if (!e.aggroActive) {
-                // Patrolling AI (e.g., Mossgrove Zombies pacing cleanly along the ruin path)
                 e.x += e.patrolDir * (e.type.speed * 0.48f) * speedMult * dt
                 e.facing = e.patrolDir
                 if (e.x >= e.patrolMaxX) e.patrolDir = -1f
                 if (e.x <= e.patrolMinX) e.patrolDir = 1f
             } else if (e.type == EnemyType.CRIMSON_DRAGON) {
-                // Crimson Dragon Boss AI: glides at ranged distance, fires fireballs & meteor rings!
                 e.facing = if (dx >= 0f) 1f else -1f
                 val preferredDist = 290f
                 if (abs(dx) < preferredDist - 70f) {
@@ -633,26 +686,13 @@ class WildsEngine(
                 if (e.attackCooldown <= 0f) {
                     e.bossPhaseCycle = (e.bossPhaseCycle + 1) % 3
                     when (e.bossPhaseCycle) {
-                        0 -> {
-                            e.windupKind = 1 // Triple Fireball Spread
-                            e.windupDuration = 0.72f
-                            e.windupTimer = e.windupDuration
-                        }
-                        1 -> {
-                            e.windupKind = 2 // Meteor Flame Ground Hazards
-                            e.windupDuration = 0.65f
-                            e.windupTimer = e.windupDuration
-                        }
-                        else -> {
-                            e.windupKind = 0 // Swoop Claw Rush
-                            e.windupDuration = 0.78f
-                            e.windupTimer = e.windupDuration
-                        }
+                        0 -> { e.windupKind = 1; e.windupDuration = 0.72f; e.windupTimer = e.windupDuration }
+                        1 -> { e.windupKind = 2; e.windupDuration = 0.65f; e.windupTimer = e.windupDuration }
+                        else -> { e.windupKind = 0; e.windupDuration = 0.78f; e.windupTimer = e.windupDuration }
                     }
                     e.attackCooldown = 2.5f
                 }
             } else {
-                // Standard chasing mob (Zombies, Slimes, Beetles, Golem, Moss Knight, Magma Hound)
                 e.facing = if (dx >= 0f) 1f else -1f
                 if (abs(dx) > 68f || abs(dy) > 36f) {
                     e.x = (e.x + e.facing * e.type.speed * speedMult * dt).coerceIn(80f, WORLD_WIDTH - 80f)
@@ -671,36 +711,24 @@ class WildsEngine(
     private fun executeEnemyAttack(e: EnemyEntity, dx: Float, dy: Float) {
         when (e.windupKind) {
             1 -> {
-                // Crimson Dragon Ranged Fireball Spread!
                 val baseAngle = atan2(dy, dx)
-                val angles = listOf(-0.26f, 0f, 0.26f)
-                for (offset in angles) {
+                for (offset in listOf(-0.26f, 0f, 0.26f)) {
                     val a = baseAngle + offset
-                    spawnProjectile(
-                        x = e.x + e.facing * 52f,
-                        y = e.y - 0.04f,
-                        vx = cos(a) * 390f,
-                        vy = sin(a) * 0.62f,
-                        damage = e.type.damage,
-                    )
+                    spawnProjectile(e.x + e.facing * 52f, e.y - 0.04f, cos(a) * 390f, sin(a) * 0.62f, e.type.damage)
                 }
                 pendingEvents.add(WildsEvent.Sfx("fireball"))
                 shakeIntensity = max(shakeIntensity, 6f)
             }
             2 -> {
-                // Crimson Dragon Meteor Flame Rain around hero
-                spawnHazard(heroX, heroYNorm, damage = e.type.damage + 6)
-                spawnHazard((heroX + 145f).coerceIn(100f, WORLD_WIDTH - 100f), (heroYNorm - 0.05f).coerceIn(LANE_MIN_Y, LANE_MAX_Y), damage = e.type.damage)
-                spawnHazard((heroX - 135f).coerceIn(100f, WORLD_WIDTH - 100f), (heroYNorm + 0.04f).coerceIn(LANE_MIN_Y, LANE_MAX_Y), damage = e.type.damage)
+                spawnHazard(heroX, heroYNorm, e.type.damage + 6)
+                spawnHazard((heroX + 145f).coerceIn(100f, WORLD_WIDTH - 100f), (heroYNorm - 0.05f).coerceIn(LANE_MIN_Y, LANE_MAX_Y), e.type.damage)
+                spawnHazard((heroX - 135f).coerceIn(100f, WORLD_WIDTH - 100f), (heroYNorm + 0.04f).coerceIn(LANE_MIN_Y, LANE_MAX_Y), e.type.damage)
                 pendingEvents.add(WildsEvent.Sfx("fireball"))
             }
             else -> {
-                // Forgiving melee lunge check
                 val lungeStep = if (e.type.isBoss) 82f else 48f
                 e.x = (e.x + e.facing * lungeStep).coerceIn(80f, WORLD_WIDTH - 80f)
-                val distX = abs(heroX - e.x)
-                val distY = abs(heroYNorm - e.y)
-                if (distX <= e.type.radius + 70f && distY <= 0.12f) {
+                if (abs(heroX - e.x) <= e.type.radius + 70f && abs(heroYNorm - e.y) <= 0.12f) {
                     damageHero(e.type.damage, e.facing)
                 }
             }
@@ -733,17 +761,13 @@ class WildsEngine(
             if (Random.nextFloat() < 0.45f) {
                 spawnSingleParticle(p.x, p.y, -p.vx * 0.12f, -15f, 6f, 0.22f, 0xFFFFAB40.toInt(), -20f)
             }
-            val dx = abs(p.x - heroX)
-            val dy = abs(p.y - heroYNorm) * 320f
-            if (dx <= p.radius + 24f && dy <= p.radius + 32f) {
+            if (abs(p.x - heroX) <= p.radius + 24f && abs(p.y - heroYNorm) * 320f <= p.radius + 32f) {
                 damageHero(p.damage, if (p.vx >= 0f) 1f else -1f)
                 spawnBurst(p.x, p.y, 0xFFFF5722.toInt(), 12, speed = 180f, gravity = 140f)
                 p.active = false
                 continue
             }
-            if (p.life <= 0f || p.x < 0f || p.x > WORLD_WIDTH) {
-                p.active = false
-            }
+            if (p.life <= 0f || p.x < 0f || p.x > WORLD_WIDTH) p.active = false
         }
     }
 
@@ -756,8 +780,7 @@ class WildsEngine(
                 h.timer = 0.28f
                 shakeIntensity = max(shakeIntensity, 10f)
                 spawnBurst(h.x, h.y, 0xFFFF6B1A.toInt(), 16, speed = 210f, gravity = -100f)
-                val dist = hypot(heroX - h.x, (heroYNorm - h.y) * 300f)
-                if (dist <= h.radius + 14f) {
+                if (hypot(heroX - h.x, (heroYNorm - h.y) * 300f) <= h.radius + 14f) {
                     damageHero(h.damage, if (heroX >= h.x) 1f else -1f)
                 }
             } else if (h.erupted && h.timer <= 0f) {
@@ -766,97 +789,65 @@ class WildsEngine(
         }
     }
 
+    private fun spawnCrater(x: Float, y: Float, radius: Float, colorArgb: Int) {
+        val c = craters[craterCursor]
+        craterCursor = (craterCursor + 1) % MAX_CRATERS
+        c.active = true
+        c.x = x
+        c.y = y
+        c.radius = radius
+        c.maxTimer = 0.45f
+        c.timer = c.maxTimer
+        c.colorArgb = colorArgb
+    }
+
     private fun spawnProjectile(x: Float, y: Float, vx: Float, vy: Float, damage: Int) {
         val slot = projectiles.firstOrNull { !it.active } ?: return
         slot.active = true
-        slot.x = x
-        slot.y = y
-        slot.vx = vx
-        slot.vy = vy
-        slot.radius = 20f
-        slot.damage = damage
-        slot.life = 2.8f
+        slot.x = x; slot.y = y; slot.vx = vx; slot.vy = vy
+        slot.radius = 20f; slot.damage = damage; slot.life = 2.8f
         slot.colorArgb = 0xFFFF5722.toInt()
     }
 
     private fun spawnHazard(x: Float, y: Float, damage: Int) {
         val slot = hazards.firstOrNull { !it.active } ?: return
         slot.active = true
-        slot.x = x
-        slot.y = y
-        slot.radius = 74f
-        slot.maxTimer = 1.1f
-        slot.timer = 1.1f
-        slot.erupted = false
-        slot.damage = damage
+        slot.x = x; slot.y = y; slot.radius = 74f
+        slot.maxTimer = 1.1f; slot.timer = 1.1f
+        slot.erupted = false; slot.damage = damage
     }
 
     fun spawnBurst(x: Float, y: Float, colorArgb: Int, count: Int, speed: Float, gravity: Float) {
-        for (i in 0 until count) {
+        repeat(count) {
             val angle = Random.nextFloat() * (2f * PI.toFloat())
             val mag = speed * (0.45f + Random.nextFloat() * 0.65f)
-            spawnSingleParticle(
-                x = x,
-                y = y,
-                vx = cos(angle) * mag,
-                vy = sin(angle) * mag - 45f,
-                size = 4f + Random.nextFloat() * 6f,
-                maxLife = 0.28f + Random.nextFloat() * 0.34f,
-                colorArgb = colorArgb,
-                gravity = gravity,
-            )
+            spawnSingleParticle(x, y, cos(angle) * mag, sin(angle) * mag - 45f, 4f + Random.nextFloat() * 6f, 0.28f + Random.nextFloat() * 0.34f, colorArgb, gravity)
         }
     }
 
-    private fun spawnSingleParticle(
-        x: Float,
-        y: Float,
-        vx: Float,
-        vy: Float,
-        size: Float,
-        maxLife: Float,
-        colorArgb: Int,
-        gravity: Float,
-    ) {
+    private fun spawnSingleParticle(x: Float, y: Float, vx: Float, vy: Float, size: Float, maxLife: Float, colorArgb: Int, gravity: Float) {
         val p = particles[particleCursor]
         particleCursor = (particleCursor + 1) % MAX_PARTICLES
-        p.active = true
-        p.x = x
-        p.y = y
-        p.vx = vx
-        p.vy = vy
-        p.size = size
-        p.life = maxLife
-        p.maxLife = maxLife
-        p.colorArgb = colorArgb
-        p.gravity = gravity
+        p.active = true; p.x = x; p.y = y; p.vx = vx; p.vy = vy
+        p.size = size; p.life = maxLife; p.maxLife = maxLife
+        p.colorArgb = colorArgb; p.gravity = gravity
     }
 
     private fun spawnPopup(x: Float, y: Float, text: String, colorArgb: Int, big: Boolean) {
         val pop = popups[popupCursor]
         popupCursor = (popupCursor + 1) % MAX_POPUPS
-        pop.active = true
-        pop.x = x + (Random.nextFloat() - 0.5f) * 26f
-        pop.y = y
-        pop.vy = if (big) -0.18f else -0.14f
-        pop.text = text
-        pop.life = if (big) 0.95f else 0.72f
-        pop.maxLife = pop.life
-        pop.colorArgb = colorArgb
-        pop.isBig = big
+        pop.active = true; pop.x = x + (Random.nextFloat() - 0.5f) * 26f; pop.y = y
+        pop.vy = if (big) -0.18f else -0.14f; pop.text = text
+        pop.life = if (big) 0.95f else 0.72f; pop.maxLife = pop.life
+        pop.colorArgb = colorArgb; pop.isBig = big
     }
 
     private fun updateParticles(dt: Float) {
         for (p in particles) {
             if (!p.active) continue
             p.life -= dt
-            if (p.life <= 0f) {
-                p.active = false
-                continue
-            }
-            p.x += p.vx * dt
-            p.vy += p.gravity * dt
-            p.y += (p.vy / 420f) * dt
+            if (p.life <= 0f) { p.active = false; continue }
+            p.x += p.vx * dt; p.vy += p.gravity * dt; p.y += (p.vy / 420f) * dt
         }
     }
 
@@ -864,11 +855,16 @@ class WildsEngine(
         for (pop in popups) {
             if (!pop.active) continue
             pop.life -= dt
-            if (pop.life <= 0f) {
-                pop.active = false
-                continue
-            }
+            if (pop.life <= 0f) { pop.active = false; continue }
             pop.y += pop.vy * dt
+        }
+    }
+
+    private fun updateCraters(dt: Float) {
+        for (c in craters) {
+            if (!c.active) continue
+            c.timer -= dt
+            if (c.timer <= 0f) c.active = false
         }
     }
 
@@ -879,6 +875,4 @@ class WildsEngine(
         val b = (color.blue * 255f).toInt().coerceIn(0, 255)
         return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
-
-    private fun oreColorArgb(tier: OreTier): Int = colorToArgb(tier.tint)
 }

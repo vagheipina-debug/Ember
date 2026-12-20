@@ -19,6 +19,7 @@ data class WeaponEntity(
     val primaryStatusPower: Int,
     val secondaryStatus: String,
     val secondaryStatusPower: Int,
+    val modifier: String = WeaponModifier.NONE.name,
     val isEquipped: Boolean,
     val createdAt: Long,
 ) {
@@ -36,6 +37,7 @@ data class WeaponEntity(
         primaryStatusPower = primaryStatusPower,
         secondaryStatus = runCatching { ElementType.valueOf(secondaryStatus) }.getOrDefault(ElementType.NONE),
         secondaryStatusPower = secondaryStatusPower,
+        modifier = runCatching { WeaponModifier.valueOf(modifier) }.getOrDefault(WeaponModifier.NONE),
         isEquipped = isEquipped,
         createdAt = createdAt,
     )
@@ -55,6 +57,7 @@ data class WeaponEntity(
             primaryStatusPower = w.primaryStatusPower,
             secondaryStatus = w.secondaryStatus.name,
             secondaryStatusPower = w.secondaryStatusPower,
+            modifier = w.modifier.name,
             isEquipped = w.isEquipped,
             createdAt = w.createdAt,
         )
@@ -77,6 +80,9 @@ data class PlayerProgressEntity(
     val totalForged: Int,
     val bossesDefeated: Int,
     val soundEnabled: Boolean,
+    val smithXp: Int = 0,
+    val guidedForgeDone: Boolean = false,
+    val lastForgedWeaponId: Long = 0L,
 ) {
     fun toDomain(): PlayerProgressData = PlayerProgressData(
         level = level,
@@ -86,6 +92,9 @@ data class PlayerProgressEntity(
         totalForged = totalForged,
         bossesDefeated = bossesDefeated,
         soundEnabled = soundEnabled,
+        smithXp = smithXp,
+        guidedForgeDone = guidedForgeDone,
+        lastForgedWeaponId = lastForgedWeaponId,
     )
 
     companion object {
@@ -98,6 +107,9 @@ data class PlayerProgressEntity(
             totalForged = p.totalForged,
             bossesDefeated = p.bossesDefeated,
             soundEnabled = p.soundEnabled,
+            smithXp = p.smithXp,
+            guidedForgeDone = p.guidedForgeDone,
+            lastForgedWeaponId = p.lastForgedWeaponId,
         )
     }
 }
@@ -109,3 +121,9 @@ data class BestiaryEntryEntity(
 ) {
     fun toDomain(): BestiaryEntryData = BestiaryEntryData(monsterId, timesDefeated)
 }
+
+@Entity(tableName = "discovered_reactions")
+data class DiscoveredReactionEntity(
+    @PrimaryKey val reactionId: String,
+    val triggerCount: Int,
+)

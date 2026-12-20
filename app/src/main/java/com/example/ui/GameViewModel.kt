@@ -8,6 +8,7 @@ import com.example.data.GameRepository
 import com.example.game.audio.SynthAudioEngine
 import com.example.game.engine.*
 import com.example.game.model.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -35,7 +36,7 @@ data class ForgeUiState(
     val steamTimer: Float = 0f,
     val forgeSparkTick: Int = 0,
     val enhanceSparkTick: Int = 0,
-    val toastMessage: String? = null,
+    val isGuidedRun: Boolean = false,
 )
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
@@ -54,6 +55,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val bestiary: StateFlow<Map<String, Int>> = repository.bestiary
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
+    val discoveredReactions: StateFlow<Map<String, Int>> = repository.discoveredReactions
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     private val _showTitle = MutableStateFlow(true)
     val showTitle: StateFlow<Boolean> = _showTitle.asStateFlow()
 
@@ -66,15 +70,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _forgeState = MutableStateFlow(ForgeUiState())
     val forgeState: StateFlow<ForgeUiState> = _forgeState.asStateFlow()
 
+    private val _salvageBurstTick = MutableStateFlow(0)
+    val salvageBurstTick: StateFlow<Int> = _salvageBurstTick.asStateFlow()
+
     private val _feedbackBanner = MutableStateFlow<String?>(null)
     val feedbackBanner: StateFlow<String?> = _feedbackBanner.asStateFlow()
 
-    // Live Wilds simulation instance (60fps mutated in-place, frameCounter drives redraws)
+    private val _pixelArtMode = MutableStateFlow(true)
+    val pixelArtMode: StateFlow<Boolean> = _pixelArtMode.asStateFlow()
+
     val wildsEngine = WildsEngine(BiomeType.MOSSGROVE, maxHp = 200)
     private val _wildsFrameTick = MutableStateFlow(0L)
     val wildsFrameTick: StateFlow<Long> = _wildsFrameTick.asStateFlow()
 
-    // Thumbstick vector updated from UI pointer gestures
     @Volatile
     var moveX: Float = 0f
 
@@ -87,9 +95,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             ?: ForgeEngine.forgeWeapon(WeaponBlueprint.BLADE, OreTier.IRON, ElementType.NONE, 60)
 
     init {
-        viewModelScope.launch {
-            repository.ensureSeeded()
-        }
+        viewModelScope.launch { repository.ensureSeeded() }
         viewModelScope.launch {
             progress.collect { p ->
                 audio.enabled = p.soundEnabled
@@ -109,7 +115,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun switchTab(tab: GameTab) {
         _activeTab.value = tab
         if (tab == GameTab.FORGE) {
-            // Auto-heal hero to full HP whenever returning to the Forge!
             wildsEngine.heroHp = progress.value.maxHp
             wildsEngine.defeated = false
             wildsEngine.healCooldown = 0f
@@ -133,25 +138,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectBiome(biome: BiomeType) {
         _activeBiome.value = biome
-        val shouldHeal = wildsEngine.defeated || wildsEngine.heroHp <= 0
-        wildsEngine.loadBiome(biome, progress.value.maxHp, healToFull = shouldHeal)
+        if (wildsEngine.defeated || wildsEngine.heroHp <= 0) {
+            wildsEngine.loadBiome(biome, progress.value.maxHp, healToFull = true)
+        } else {
+            wildsEngine.fastTravelTo(biome)
+        }
+        val events = wildsEngine.drainEvents()
+        if (events.isNotEmpty()) handleWildsEvents(events)
         _wildsFrameTick.value += 1
-        showBanner("Entered ${biome.displayName}")
+    }
+
+    fun togglePixelArtMode() {
+        val next = !_pixelArtMode.value
+        _pixelArtMode.value = next
+        showBanner(if (next) "Pixel-Art Mode: ON (Crisp Nearest-Neighbor)" else "Pixel-Art Mode: OFF (Smooth Cel)")
     }
 
     fun toggleSound() {
-        viewModelScope.launch {
-            repository.setSoundEnabled(!progress.value.soundEnabled)
-        }
+        viewModelScope.launch { repository.setSoundEnabled(!progress.value.soundEnabled) }
     }
 
     fun showBanner(message: String) {
         _feedbackBanner.value = message
         viewModelScope.launch {
-            kotlinx.coroutines.delay(2200)
-            if (_feedbackBanner.value == message) {
-                _feedbackBanner.value = null
-            }
+            delay(2300)
+            if (_feedbackBanner.value == message) _feedbackBanner.value = null
         }
     }
 
@@ -159,9 +170,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun stepWilds(dt: Float) {
         wildsEngine.step(dt, moveX, moveY)
         val events = wildsEngine.drainEvents()
-        if (events.isNotEmpty()) {
-            handleWildsEvents(events)
-        }
+        if (events.isNotEmpty()) handleWildsEvents(events)
         _wildsFrameTick.value += 1
     }
 
@@ -173,17 +182,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onWildsDash() {
         wildsEngine.triggerDash(moveX, moveY)
-        handleWildsEvents(wildsEngine.drainEvents())
+        val events = wildsEngine.drainEvents()
+        if (events.isNotEmpty()) handleWildsEvents(events)
     }
 
     fun onWildsMine() {
         wildsEngine.triggerMine()
-        handleWildsEvents(wildsEngine.drainEvents())
+        val events = wildsEngine.drainEvents()
+        if (events.isNotEmpty()) handleWildsEvents(events)
     }
 
     fun onWildsHeal() {
         wildsEngine.triggerHeal()
-        handleWildsEvents(wildsEngine.drainEvents())
+        val events = wildsEngine.drainEvents()
+        if (events.isNotEmpty()) handleWildsEvents(events)
     }
 
     private fun handleWildsEvents(events: List<WildsEvent>) {
@@ -196,6 +208,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         repository.awardXpAndGold(ev.xp, 0, isBoss = false)
                     }
                 }
+                is WildsEvent.ReactionTriggered -> {
+                    viewModelScope.launch {
+                        val isNew = (discoveredReactions.value[ev.reaction.name] ?: 0) == 0
+                        repository.recordReactionDiscovered(ev.reaction.name)
+                        if (isNew) {
+                            showBanner("CODEX UNLOCKED: ${ev.reaction.displayName}")
+                        }
+                    }
+                }
                 is WildsEvent.EnemyDefeated -> {
                     viewModelScope.launch {
                         repository.addMaterial(ev.dropMaterialId, if (ev.type.isBoss) 2 else 1)
@@ -206,14 +227,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                WildsEvent.HeroDefeated -> {
-                    showBanner("Defeated — ores & XP preserved!")
+                is WildsEvent.BiomeChanged -> {
+                    _activeBiome.value = ev.biome
+                    showBanner("ENTERING ${ev.biome.displayName.uppercase()} — ${ev.shardLabel}")
                 }
+                WildsEvent.HeroDefeated -> showBanner("Defeated — ores & XP preserved!")
             }
         }
     }
 
-    // ---- Forge Mini-Game ----
+    // ---- Forge Mini-Game (with Guided First Forge!) ----
     fun selectForgeBlueprint(bp: WeaponBlueprint) {
         _forgeState.update { it.copy(selectedBlueprint = bp) }
     }
@@ -227,7 +250,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun canAffordForge(state: ForgeUiState = _forgeState.value): Boolean {
-        val cost = ForgeEngine.forgeCost(state.selectedBlueprint, state.selectedOre, state.selectedCore)
+        val core = if (!progress.value.guidedForgeDone && state.selectedCore == ElementType.NONE) ElementType.BURN else state.selectedCore
+        val cost = ForgeEngine.forgeCost(state.selectedBlueprint, state.selectedOre, core)
         val mats = materials.value
         val hasOre = (mats[cost.oreId] ?: 0) >= cost.oreQty
         val hasCore = cost.coreId == null || (mats[cost.coreId] ?: 0) >= 1
@@ -235,12 +259,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startForging() {
+        val guided = !progress.value.guidedForgeDone
         val st = _forgeState.value
-        if (!canAffordForge(st)) {
+        val chosenCore = if (guided && st.selectedCore == ElementType.NONE) ElementType.BURN else st.selectedCore
+        val adjusted = st.copy(selectedCore = chosenCore)
+        if (!canAffordForge(adjusted)) {
             showBanner("Need more ore, core, or gold!")
             return
         }
-        val cost = ForgeEngine.forgeCost(st.selectedBlueprint, st.selectedOre, st.selectedCore)
+        val cost = ForgeEngine.forgeCost(adjusted.selectedBlueprint, adjusted.selectedOre, chosenCore)
         viewModelScope.launch {
             repository.addMaterial(cost.oreId, -cost.oreQty)
             cost.coreId?.let { repository.addMaterial(it, -1) }
@@ -249,8 +276,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         audio.play("bellows")
         _forgeState.update {
             it.copy(
+                selectedCore = chosenCore,
                 phase = ForgePhase.HEAT,
-                heatLevel = 0.18f,
+                heatLevel = 0.24f,
                 heatLockedInSweet = false,
                 strikesDone = 0,
                 ringProgress = 0f,
@@ -262,6 +290,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 quenchBonus = 0f,
                 revealWeapon = null,
                 steamTimer = 0f,
+                isGuidedRun = guided,
             )
         }
     }
@@ -270,7 +299,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         audio.play("bellows")
         _forgeState.update {
             it.copy(
-                heatLevel = (it.heatLevel + 0.18f).coerceAtMost(1.0f),
+                heatLevel = (it.heatLevel + 0.19f).coerceAtMost(1.0f),
                 anvilShake = max(it.anvilShake, 3f),
             )
         }
@@ -278,7 +307,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lockHeatAndHammer() {
         val st = _forgeState.value
-        val inSweet = st.heatLevel in ForgeEngine.SWEET_MIN..ForgeEngine.SWEET_MAX
+        val inSweet = st.heatLevel in ForgeEngine.SWEET_MIN..ForgeEngine.SWEET_MAX || st.isGuidedRun
         audio.play(if (inSweet) "hammer_perfect" else "hammer_good")
         _forgeState.update {
             it.copy(
@@ -295,7 +324,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun strikeAnvil() {
         val st = _forgeState.value
         if (st.phase != ForgePhase.HAMMER) return
-        val judgment = ForgeEngine.judgeRhythmStrike(st.ringProgress)
+        // Guided first forge ensures generous Perfect window for the first 2 strikes!
+        val assist = st.isGuidedRun && st.strikesDone < 2
+        val judgment = ForgeEngine.judgeRhythmStrike(st.ringProgress, guidedAssist = assist)
         audio.play(
             when (judgment) {
                 StrikeJudgment.PERFECT -> "hammer_perfect"
@@ -329,27 +360,44 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun quenchBlade() {
         val st = _forgeState.value
         if (st.phase != ForgePhase.QUENCH) return
-        val bonus = ForgeEngine.judgeQuench(st.quenchMarker)
-        val quality = ForgeEngine.calculateQuality(st.heatLockedInSweet, st.strikeScores, bonus)
+        val bonus = if (st.isGuidedRun) 15f else ForgeEngine.judgeQuench(st.quenchMarker)
+        val rank = progress.value.smithRank
+        val quality = ForgeEngine.calculateQuality(st.heatLockedInSweet, st.strikeScores, bonus, smithRank = rank)
         val forged = ForgeEngine.forgeWeapon(
             blueprint = st.selectedBlueprint,
             oreTier = st.selectedOre,
             coreElement = st.selectedCore,
             quality = quality,
+            smithRank = rank,
+            guidedFirstForge = st.isGuidedRun,
         )
         audio.play("quench")
         viewModelScope.launch {
-            val id = repository.saveNewWeapon(forged, equipImmediately = true)
+            val smithXpGain = 35 + quality / 4
+            val id = repository.saveNewWeapon(
+                weapon = forged,
+                equipImmediately = true,
+                smithXpGain = smithXpGain,
+                markGuidedDone = st.isGuidedRun,
+            )
+            val saved = forged.copy(id = id)
+            wildsEngine.armFirstSwing(saved)
             _forgeState.update {
                 it.copy(
                     phase = ForgePhase.REVEAL,
                     quenchBonus = bonus,
-                    revealWeapon = forged.copy(id = id),
+                    revealWeapon = saved,
                     steamTimer = 1.4f,
                     anvilShake = 9f,
+                    isGuidedRun = false,
                 )
             }
-            showBanner("Forged ${forged.rarity.displayName} ${forged.name}!")
+            val msg = if (st.isGuidedRun) {
+                "Dual-core unlocked! Test Meltburst in Mossgrove!"
+            } else {
+                "Forged ${saved.rarity.displayName} ${saved.name}! (+$smithXpGain Smith XP)"
+            }
+            showBanner(msg)
         }
     }
 
@@ -371,28 +419,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             var nextJudgmentTick = st.judgmentTick
 
             if (st.phase == ForgePhase.HEAT) {
-                nextHeat = (nextHeat - clamped * 0.17f).coerceAtLeast(0.08f)
+                nextHeat = (nextHeat - clamped * 0.16f).coerceAtLeast(0.08f)
             } else if (st.phase == ForgePhase.HAMMER) {
-                nextRing += clamped * 0.88f
+                nextRing += clamped * (if (st.isGuidedRun) 0.72f else 0.88f)
                 if (nextRing >= 1.32f) {
                     nextRing = 0.02f
                     nextScores = nextScores + StrikeJudgment.MISS.score
                     nextStrikes += 1
                     nextJudgment = StrikeJudgment.MISS
                     nextJudgmentTick += 1
-                    if (nextStrikes >= ForgeEngine.TOTAL_STRIKES) {
-                        nextPhase = ForgePhase.QUENCH
-                    }
+                    if (nextStrikes >= ForgeEngine.TOTAL_STRIKES) nextPhase = ForgePhase.QUENCH
                 }
             } else if (st.phase == ForgePhase.QUENCH) {
                 nextQuench += clamped * 1.15f * nextDir
-                if (nextQuench >= 0.96f) {
-                    nextQuench = 0.96f
-                    nextDir = -1f
-                } else if (nextQuench <= 0.04f) {
-                    nextQuench = 0.04f
-                    nextDir = 1f
-                }
+                if (nextQuench >= 0.96f) { nextQuench = 0.96f; nextDir = -1f }
+                else if (nextQuench <= 0.04f) { nextQuench = 0.04f; nextDir = 1f }
             }
 
             st.copy(
@@ -412,12 +453,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Armory: Equip, Enhance (+0..+10), Infuse Status, Salvage ----
+    // ---- Armory: Equip, Enhance (+0..+10), Infuse Status, Salvage w/ Break Burst ----
     fun equipWeapon(weapon: WeaponData) {
         viewModelScope.launch {
             repository.equipWeapon(weapon.id)
+            wildsEngine.armFirstSwing(weapon)
             showBanner("Equipped ${weapon.name} +${weapon.enhanceLevel}")
-            audio.play("hammer_good")
+            audio.play(if (weapon.rarity >= Rarity.LEGENDARY) "first_swing" else "hammer_good")
         }
     }
 
@@ -441,6 +483,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             cost.bonusDropId?.let { repository.addMaterial(it, -1) }
             repository.addGold(-cost.gold)
             repository.updateWeapon(upgraded)
+            repository.awardSmithXp(20)
             _forgeState.update { it.copy(enhanceSparkTick = it.enhanceSparkTick + 1, anvilShake = 10f) }
             audio.play("enhance")
             showBanner("${upgraded.name} → +${upgraded.enhanceLevel} (${ForgeEngine.auraTierLabel(upgraded.enhanceLevel)})!")
@@ -455,19 +498,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val updated = if (toSecondarySlot) {
-            weapon.copy(
-                secondaryStatus = element,
-                secondaryStatusPower = 38 + weapon.oreTier.tier * 8,
-            )
+            weapon.copy(secondaryStatus = element, secondaryStatusPower = 38 + weapon.oreTier.tier * 8)
         } else {
-            weapon.copy(
-                primaryStatus = element,
-                primaryStatusPower = 44 + weapon.oreTier.tier * 8,
-            )
+            weapon.copy(primaryStatus = element, primaryStatusPower = 44 + weapon.oreTier.tier * 8)
         }
         viewModelScope.launch {
             repository.addMaterial(coreId, -1)
             repository.updateWeapon(updated)
+            repository.awardSmithXp(15)
             audio.play("enhance")
             showBanner("Infused ${element.displayName} into ${weapon.name}!")
         }
@@ -479,12 +517,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val yield = ForgeEngine.salvageYield(weapon)
+        audio.play("salvage_break")
+        _salvageBurstTick.value += 1
         viewModelScope.launch {
+            delay(360) // Let break shard animation burst cleanly!
             repository.deleteWeapon(weapon.id)
             repository.addGold(yield.gold)
             repository.addMaterial(yield.oreId, yield.oreQty)
-            audio.play("hammer_good")
-            showBanner("Salvaged → +${yield.gold}g, +${yield.oreQty} ${MaterialCatalog.get(yield.oreId).name}")
+            showBanner("Shattered → +${yield.gold}g, +${yield.oreQty} ${MaterialCatalog.get(yield.oreId).name}")
         }
     }
 }

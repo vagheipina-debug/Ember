@@ -32,46 +32,47 @@ fun DrawScope.drawStyledWeapon(
     drawAura: Boolean = true,
 ) {
     val tier = ForgeEngine.auraTier(weapon.enhanceLevel)
+    val intensity = weapon.auraIntensity
     val auraColor = weapon.auraColor
     val secondaryColor = weapon.secondaryAuraColor
     val pulse = 0.85f + 0.15f * sin(timeSec * (3.2f + tier * 0.9f))
 
     rotate(degrees = rotationDeg, pivot = origin) {
-        // Progressive enhancement glow aura behind weapon
-        if (drawAura && tier >= 1) {
-            val baseRadius = (44f + tier * 10f) * scale * pulse
-            val alphaOuter = (0.16f + tier * 0.055f).coerceAtMost(0.55f)
+        // Progressive enhancement glow aura driven by Quality + Enhance + Rarity
+        if (drawAura && (tier >= 1 || intensity >= 0.30f)) {
+            val baseRadius = (36f + tier * 8f + intensity * 24f) * scale * pulse
+            val alphaOuter = (0.14f + intensity * 0.38f).coerceAtMost(0.58f)
             drawCircle(
                 color = auraColor.copy(alpha = alphaOuter),
                 radius = baseRadius,
                 center = Offset(origin.x + 28f * scale, origin.y),
             )
-            if (tier >= 2) {
+            if (tier >= 2 || intensity >= 0.45f) {
                 drawCircle(
-                    color = secondaryColor.copy(alpha = 0.24f * pulse),
+                    color = secondaryColor.copy(alpha = (0.18f + intensity * 0.18f) * pulse),
                     radius = baseRadius * 0.68f,
                     center = Offset(origin.x + 36f * scale, origin.y),
                 )
             }
-            if (tier >= 4) {
-                // Radiant energy ring halo for +7 to +10 weapons
+            if (tier >= 4 || intensity >= 0.72f) {
+                // Radiant energy ring halo for high-tier weapons
                 drawCircle(
-                    color = auraColor.copy(alpha = 0.45f),
+                    color = auraColor.copy(alpha = 0.35f + intensity * 0.25f),
                     radius = baseRadius * 0.92f,
                     center = Offset(origin.x + 28f * scale, origin.y),
-                    style = Stroke(width = (2.4f + (tier - 3) * 1.1f) * scale),
+                    style = Stroke(width = (2.2f + intensity * 3.8f) * scale),
                 )
             }
-            if (tier >= 3) {
-                // Orbiting energy motes (+5 and above)
-                val moteCount = if (tier >= 5) 6 else if (tier >= 4) 4 else 3
+            if (tier >= 3 || intensity >= 0.58f) {
+                // Orbiting energy motes
+                val moteCount = if (tier >= 5 || intensity >= 0.88f) 6 else if (tier >= 4) 4 else 3
                 for (i in 0 until moteCount) {
                     val angle = timeSec * (2.6f + i * 0.25f) + (i * (2f * PI.toFloat() / moteCount))
                     val mx = origin.x + 34f * scale + cos(angle) * (36f + tier * 4f) * scale
                     val my = origin.y + sin(angle) * (18f + tier * 3f) * scale
                     drawCircle(
                         color = if (i % 2 == 0) Color.White else auraColor,
-                        radius = (2.5f + tier * 0.6f) * scale,
+                        radius = (2.5f + intensity * 3.2f) * scale,
                         center = Offset(mx, my),
                     )
                 }

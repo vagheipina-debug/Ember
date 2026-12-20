@@ -19,6 +19,7 @@ import com.example.ui.theme.*
 fun CodexScreen(
     materials: Map<String, Int>,
     bestiary: Map<String, Int>,
+    discoveredReactions: Map<String, Int>,
     progress: PlayerProgressData,
 ) {
     Row(
@@ -28,7 +29,7 @@ fun CodexScreen(
             .padding(top = 56.dp, start = 14.dp, end = 14.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Left: Status Reaction Matrix + Core Effects
+        // Left: Reaction Discovery Matrix (unlock by triggering!) + Materials Pouch
         Column(
             modifier = Modifier
                 .weight(0.50f)
@@ -38,17 +39,23 @@ fun CodexScreen(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("STATUS REACTION ENGINE", style = MaterialTheme.typography.titleMedium, color = EmberGold)
+            val foundCount = StatusReaction.entries.count { (discoveredReactions[it.name] ?: 0) > 0 }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("REACTIONS DISCOVERED", style = MaterialTheme.typography.titleMedium, color = EmberGold)
+                Text("$foundCount / ${StatusReaction.entries.size}", style = MaterialTheme.typography.labelLarge, color = AdventureCerulean)
+            }
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(StatusReaction.entries) { reaction ->
+                    val count = discoveredReactions[reaction.name] ?: 0
+                    val unlocked = count > 0
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(InkBlack.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                            .border(2.dp, reaction.color, RoundedCornerShape(12.dp))
+                            .border(2.dp, if (unlocked) reaction.color else MutedSlate.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
@@ -56,14 +63,22 @@ fun CodexScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(reaction.displayName, style = MaterialTheme.typography.titleSmall, color = reaction.color)
                             Text(
-                                "${reaction.first.shortName} + ${reaction.second.shortName} • ×${reaction.bonusDamageMult}",
+                                text = if (unlocked) reaction.displayName else "??? (Undiscovered)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (unlocked) reaction.color else MutedSlate,
+                            )
+                            Text(
+                                text = if (unlocked) "${reaction.first.shortName}+${reaction.second.shortName} • ×$count" else "${reaction.first.shortName}+${reaction.second.shortName}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = WarmCream,
+                                color = if (unlocked) WarmCream else MutedSlate,
                             )
                         }
-                        Text(reaction.summary, style = MaterialTheme.typography.bodySmall, color = SoftStone)
+                        Text(
+                            text = if (unlocked) reaction.summary else "Combine ${reaction.first.displayName} & ${reaction.second.displayName} in combat to unlock!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SoftStone,
+                        )
                     }
                 }
                 item {
@@ -90,7 +105,7 @@ fun CodexScreen(
             }
         }
 
-        // Right: Bestiary & Player Milestones
+        // Right: Bestiary, Smith Rank & Biome Lore
         Column(
             modifier = Modifier
                 .weight(0.50f)
@@ -105,9 +120,9 @@ fun CodexScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("BESTIARY", style = MaterialTheme.typography.titleMedium, color = EmberGold)
+                Text("BESTIARY & LORE", style = MaterialTheme.typography.titleMedium, color = EmberGold)
                 Text(
-                    "Forged: ${progress.totalForged} • Bosses: ${progress.bossesDefeated}",
+                    "Smith R${progress.smithRank} • Bosses: ${progress.bossesDefeated}",
                     style = MaterialTheme.typography.labelSmall,
                     color = SoftStone,
                 )
@@ -116,6 +131,28 @@ fun CodexScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                items(BiomeType.entries) { biome ->
+                    val boss = EnemyType.entries.firstOrNull { it.biome == biome && it.isBoss }
+                    val bossDefeated = boss != null && (bestiary[boss.id] ?: 0) > 0
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(InkBlack.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .border(1.5.dp, if (bossDefeated) biome.accentColor else MutedSlate.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = if (bossDefeated) "${biome.displayName} (CLEARED)" else biome.displayName,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (bossDefeated) biome.accentColor else WarmCream,
+                        )
+                        Text(
+                            text = if (bossDefeated) biome.lore else "Defeat ${biome.bossLabel} to unlock biome lore.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftStone,
+                        )
+                    }
+                }
                 items(EnemyType.entries) { enemy ->
                     val kills = bestiary[enemy.id] ?: 0
                     Row(

@@ -11,8 +11,9 @@ import androidx.room.RoomDatabase
         MaterialStackEntity::class,
         PlayerProgressEntity::class,
         BestiaryEntryEntity::class,
+        DiscoveredReactionEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
