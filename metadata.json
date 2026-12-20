@@ -1,0 +1,6 @@
+{
+  "name": "Emberblade",
+  "description": "Vibrant anime cel-shaded 2.5D forging and monster-hunting action RPG with rhythm smithing, elemental status combos, free-roam ore mining, zombies, and a Crimson Dragon boss.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
